@@ -1,4 +1,4 @@
-import { reviewItemsFor } from "src/ui/ReviewSidebarView";
+import { replyPlaceholder, reviewItemsFor, selectedQuote } from "src/ui/ReviewSidebarView";
 import { parseCriticMarkup } from "src/critic/parse";
 import type { ActiveReviewState } from "src/main";
 import type { SourceThread, ThreadSource } from "src/api/thread-source";
@@ -47,4 +47,20 @@ test("a source's anchor that no longer fits the note is shown as an orphan", () 
 	const items = reviewItemsFor(state("short", [thread("past-the-end", { from: 3, to: 40 })]));
 
 	expect(items).toMatchObject([{ kind: "source-thread", anchorText: null, path: "note.md" }]);
+});
+
+test.each([
+	["  some\n  selected   text ", "some selected text"],
+	["   ", null],
+])("selectedQuote(%j) is %j", (selected, expected) => {
+	expect(selectedQuote(selected)).toBe(expected);
+});
+
+test.each([
+	[true, undefined, "Reply…"],
+	[false, undefined, "Reply to Ann…"],
+	[false, "this part", "Reply to Ann about “this part”…"],
+	[true, "a quote far longer than forty characters, cut short", "Reply to Ann about “a quote far longer than forty character…”…"],
+])("the composer of a reply to the last comment: %j, about %j, says %j", (isLast, quote, expected) => {
+	expect(replyPlaceholder({ author: "Ann" }, isLast, quote)).toBe(expected);
 });

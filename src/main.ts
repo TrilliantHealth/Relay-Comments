@@ -905,7 +905,7 @@ export default class RelayCommentsPlugin
 			cls: "critic-thread-preview-message",
 		});
 		if (data.kind === "thread") {
-			renderCommentBody(message, data.snippet, {
+			void renderCommentBody(message, data.snippet, {
 				app: this.app,
 				component: renderScope,
 				sourcePath: data.sourcePath,

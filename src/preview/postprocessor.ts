@@ -274,6 +274,24 @@ export function shownTextSpan(
 }
 
 function markShownText(root: HTMLElement, shown: string, near: number, anchor: SourceAnchor): void {
+	markText(root, shown, near, (mark) => {
+		mark.addClass("critic-preview-thread-anchor", "relay-source-preview-anchor");
+		mark.dataset.criticPreviewFrom = String(anchor.from);
+		mark.dataset.criticPreviewTo = String(anchor.to);
+	});
+}
+
+/**
+ * Wraps the copy of `shown` nearest `near` in `root`'s text in `<mark>` elements, one per
+ * text node it covers, and lets `decorate` dress each. Text in code blocks is left out;
+ * text in a code span counts. Returns whether it found the text.
+ */
+export function markText(
+	root: HTMLElement,
+	shown: string,
+	near: number,
+	decorate: (mark: HTMLElement) => void,
+): boolean {
 	const nodes: Text[] = [];
 	const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
 		acceptNode: (node) => {
@@ -283,18 +301,18 @@ function markShownText(root: HTMLElement, shown: string, near: number, anchor: S
 	});
 	for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text);
 	const span = shownTextSpan(nodes.map((node) => node.data), shown, near);
-	if (!span) return;
+	if (!span) return false;
 	// Wrap the covered part of each node, last first, so splitting one leaves the others' offsets as they were.
 	for (const { node: index, from, to } of span.reverse()) {
 		const node = nodes[index];
 		const part = from > 0 ? node.splitText(from) : node;
 		if (to - from < part.data.length) part.splitText(to - from);
-		const mark = createEl("mark", { cls: "critic-preview-thread-anchor relay-source-preview-anchor" });
-		mark.dataset.criticPreviewFrom = String(anchor.from);
-		mark.dataset.criticPreviewTo = String(anchor.to);
+		const mark = createEl("mark");
+		decorate(mark);
 		part.replaceWith(mark);
 		mark.appendChild(part);
 	}
+	return true;
 }
 
 function annotatePreviewAnchors(

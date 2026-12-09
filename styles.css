@@ -1318,3 +1318,17 @@ body.is-mobile .critic-composer-textarea::-webkit-scrollbar {
 .critic-source-thread-resolved .critic-card-quote {
 	color: var(--text-muted);
 }
+
+/* A reply about part of its parent: the part, above the reply and marked in the parent. */
+.critic-source-reply-quote {
+	margin: 2px 0 4px;
+	padding-inline-start: 8px;
+	border-inline-start: 2px solid var(--interactive-accent);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.critic-message-text mark.critic-source-quoted {
+	background-color: var(--text-highlight-bg);
+	color: inherit;
+}

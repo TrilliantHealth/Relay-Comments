@@ -1148,7 +1148,7 @@ export class CanvasCommentPins {
 				cls: "critic-comment-date",
 				text: formatCommentDate(comment.date),
 			});
-			renderCommentBody(
+			void renderCommentBody(
 				item.createDiv({ cls: "critic-canvas-card-text" }),
 				comment.text,
 				{

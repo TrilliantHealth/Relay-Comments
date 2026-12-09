@@ -57,6 +57,7 @@ import {
 } from "./draft-reconciliation";
 import { sidebarScrollTopForRender, sidebarSourceChanged } from "./sidebar-scroll";
 import { commentDraftKey } from "../editor/comment-draft-anchor";
+import { markText } from "../preview/postprocessor";
 import {
 	anchoredText,
 	type SourceComment,
@@ -153,6 +154,8 @@ export class ReviewSidebarView extends ItemView {
 	private readOnly = false;
 	/** For a source thread, the id of the comment its composer answers, when the reader picked one. */
 	private readonly sourceReplyTargets = new Map<string, string>();
+	/** For a source thread, the part of the picked comment the reply is about, when the reader selected one. */
+	private readonly sourceReplyQuotes = new Map<string, string>();
 	/** Source comments already reported read, so a redraw doesn't report them again. */
 	private readonly sourceSeenSent = new Set<string>();
 	private replyDraftItemId: string | null = null;
@@ -820,6 +823,10 @@ export class ReviewSidebarView extends ItemView {
 			if ((event.target as HTMLElement).closest("button, textarea, input, a")) {
 				return;
 			}
+			// A source comment's body selects its card on click instead, so text can be selected.
+			if (item.kind === "source-thread" && (event.target as HTMLElement).closest(".critic-message-text")) {
+				return;
+			}
 			if (this.selectedItemId === item.id) return;
 			this.locateItem(item);
 		});
@@ -962,8 +969,19 @@ export class ReviewSidebarView extends ItemView {
 			? item.thread.comments.slice(0, 1)
 			: item.thread.comments;
 		const messages = card.createDiv({ cls: "critic-thread-messages" });
+		const bodies = new Map<string, { body: HTMLElement; rendered: Promise<void> }>();
 		for (const comment of shown) {
-			this.renderSourceMessage(messages, item, comment, filePath);
+			bodies.set(comment.id, this.renderSourceMessage(messages, item, comment, filePath));
+		}
+		// A reply about part of its parent marks that part in the parent's body, once that body is rendered.
+		for (const comment of shown) {
+			const parent = comment.quote && comment.parentId ? bodies.get(comment.parentId) : undefined;
+			const quote = comment.quote;
+			if (!parent || !quote) continue;
+			void parent.rendered.then(() => {
+				if (!parent.body.isConnected) return;
+				markText(parent.body, quote, 0, (mark) => mark.addClass("critic-source-quoted"));
+			});
 		}
 		if (selected && unread.length > 0) {
 			this.markSourceCommentsSeen(item, unread);
@@ -973,21 +991,27 @@ export class ReviewSidebarView extends ItemView {
 		const last = item.thread.comments[item.thread.comments.length - 1];
 		const picked = this.sourceReplyTargets.get(item.id);
 		const target = item.thread.comments.find((comment) => comment.id === picked) ?? last;
+		const quote = target && target.id === picked ? this.sourceReplyQuotes.get(item.id) : undefined;
 		if (target) {
 			this.renderReplyComposer(
 				card,
 				item,
 				async (value) => {
 					const sent = await this.runSourceAction("reply", () =>
-						item.source.reply(item.path, target.id, value),
+						item.source.reply(item.path, target.id, value, quote ? { quote } : undefined),
 					);
-					if (sent) this.sourceReplyTargets.delete(item.id);
+					if (sent) this.forgetSourceReplyTarget(item.id);
 					return sent;
 				},
 				selected,
-				target === last ? "Reply…" : `Reply to ${target.author}…`,
+				replyPlaceholder(target, target === last, quote),
 			);
 		}
+	}
+
+	private forgetSourceReplyTarget(itemId: string): void {
+		this.sourceReplyTargets.delete(itemId);
+		this.sourceReplyQuotes.delete(itemId);
 	}
 
 	private renderSourceMessage(
@@ -995,7 +1019,7 @@ export class ReviewSidebarView extends ItemView {
 		item: Extract<ReviewItem, { kind: "source-thread" }>,
 		comment: SourceComment,
 		filePath: string,
-	): void {
+	): { body: HTMLElement; rendered: Promise<void> } {
 		const message = parent.createDiv({
 			cls: [
 				"critic-thread-message",
@@ -1007,23 +1031,33 @@ export class ReviewSidebarView extends ItemView {
 		message.setCssProps({ "--critic-source-depth": String(comment.depth) });
 		const identity = this.plugin.getReviewerIdentityForSourceComment(comment, filePath);
 		this.renderCommentHeader(message, { identity, date: comment.timestamp });
-		if (!this.readOnly) this.addSourceMessageActions(message, item, comment);
-		renderCommentBody(
-			message.createDiv({ cls: "critic-message-text" }),
-			comment.body,
-			{
-				app: this.app,
-				component: this.getCommentRenderScope(),
-				sourcePath: filePath,
-				hoverParent: this,
-			},
-		);
+		if (comment.quote) {
+			message.createDiv({ cls: "critic-source-reply-quote", text: comment.quote });
+		}
+		const body = message.createDiv({ cls: "critic-message-text" });
+		const rendered = renderCommentBody(body, comment.body, {
+			app: this.app,
+			component: this.getCommentRenderScope(),
+			sourcePath: filePath,
+			hoverParent: this,
+		});
+		if (!this.readOnly) this.addSourceMessageActions(message, item, comment, body);
+		// The card's mousedown leaves a press in a body alone, so a first drag over an
+		// unselected card selects text; a click without a selection selects the card.
+		body.addEventListener("click", (event) => {
+			// A link or a checkbox in the comment does its own thing.
+			if ((event.target as HTMLElement).closest("button, textarea, input, a")) return;
+			if (this.selectedItemId === item.id || selectionIn(body) !== null) return;
+			this.locateItem(item);
+		});
+		return { body, rendered };
 	}
 
 	private addSourceMessageActions(
 		message: HTMLElement,
 		item: Extract<ReviewItem, { kind: "source-thread" }>,
 		comment: SourceComment,
+		body: HTMLElement,
 	): void {
 		const header = message.querySelector<HTMLElement>(".critic-comment-header");
 		if (!header) return;
@@ -1034,16 +1068,22 @@ export class ReviewSidebarView extends ItemView {
 		});
 		setTooltip(button, "More actions");
 		setIcon(button, "more-horizontal");
+		// Pressing the button mustn't collapse the reader's selection before the click reads it.
+		button.addEventListener("mousedown", (event) => event.preventDefault());
 		button.addEventListener("click", (event) => {
 			event.stopPropagation();
 			const menu = new Menu();
+			const about = selectionIn(body);
+			if (about) {
+				menu.addItem((menuItem) => {
+					menuItem.setTitle("Reply to the selected text").setIcon("text-quote").onClick(() => {
+						this.pickSourceReplyTarget(item, comment, about);
+					});
+				});
+			}
 			menu.addItem((menuItem) => {
 				menuItem.setTitle("Reply to this comment").setIcon("reply").onClick(() => {
-					this.sourceReplyTargets.set(item.id, comment.id);
-					this.selectedItemId = item.id;
-					this.replyDraftItemId = item.id;
-					this.replyDraftTarget = toDraftTarget(item);
-					this.render();
+					this.pickSourceReplyTarget(item, comment, null);
 				});
 			});
 			menu.addItem((menuItem) => {
@@ -1056,6 +1096,20 @@ export class ReviewSidebarView extends ItemView {
 			if (item.source.delete) this.addSourceDeleteItem(menu, item, comment, "Delete");
 			menu.showAtMouseEvent(event);
 		});
+	}
+
+	private pickSourceReplyTarget(
+		item: Extract<ReviewItem, { kind: "source-thread" }>,
+		comment: SourceComment,
+		quote: string | null,
+	): void {
+		this.sourceReplyTargets.set(item.id, comment.id);
+		if (quote) this.sourceReplyQuotes.set(item.id, quote);
+		else this.sourceReplyQuotes.delete(item.id);
+		this.selectedItemId = item.id;
+		this.replyDraftItemId = item.id;
+		this.replyDraftTarget = toDraftTarget(item);
+		this.render();
 	}
 
 	private addSourceDeleteItem(
@@ -1128,7 +1182,7 @@ export class ReviewSidebarView extends ItemView {
 		if (this.editingCommentId === comment.id) {
 			this.renderCommentEditor(message, item, comment);
 		} else {
-			renderCommentBody(
+			void renderCommentBody(
 				message.createDiv({ cls: "critic-message-text" }),
 				comment.content,
 				{
@@ -1660,7 +1714,7 @@ export class ReviewSidebarView extends ItemView {
 			return;
 		}
 		this.replyDrafts.delete(item.id);
-		this.sourceReplyTargets.delete(item.id);
+		this.forgetSourceReplyTarget(item.id);
 		this.replyDraftItemId = null;
 		this.replyDraftTarget = null;
 		this.render();
@@ -1911,6 +1965,34 @@ function toDraftTarget(item: ReviewItem): DraftTarget {
 		signature: `${item.kind}\u0000${type}\u0000${raw}`,
 		from: item.from,
 	};
+}
+
+/** The text selected within `body` now, as a reply's quote; null when the selection is elsewhere or empty. */
+function selectionIn(body: HTMLElement): string | null {
+	const selection = body.ownerDocument.getSelection();
+	if (!selection || selection.isCollapsed) return null;
+	const { anchorNode, focusNode } = selection;
+	if (!anchorNode || !focusNode || !body.contains(anchorNode) || !body.contains(focusNode)) return null;
+	return selectedQuote(selection.toString());
+}
+
+/** A selection in a comment's body as a reply's quote: whitespace collapsed, or null when nothing is selected. */
+export function selectedQuote(selected: string): string | null {
+	const quote = selected.replace(/\s+/g, " ").trim();
+	return quote.length > 0 ? quote : null;
+}
+
+/** What a source thread's composer says it answers. */
+export function replyPlaceholder(
+	target: { author: string },
+	isLast: boolean,
+	quote: string | undefined,
+): string {
+	if (quote) {
+		const short = quote.length > 40 ? `${quote.slice(0, 39)}…` : quote;
+		return `Reply to ${target.author} about “${short}”…`;
+	}
+	return isLast ? "Reply…" : `Reply to ${target.author}…`;
 }
 
 /** The note's items in document order: CriticMarkup's, then each source's threads merged in, orphans last. */

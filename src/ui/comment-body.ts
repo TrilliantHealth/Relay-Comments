@@ -31,17 +31,20 @@ export interface CommentBodyContext {
 	onNavigate?: () => void;
 }
 
-/** Render comment Markdown through Obsidian's own renderer. */
+/**
+ * Render comment Markdown through Obsidian's own renderer. Settles once the body is
+ * rendered, or has fallen back to plain text.
+ */
 export function renderCommentBody(
 	container: HTMLElement,
 	text: string,
 	ctx: CommentBodyContext,
-): void {
+): Promise<void> {
 	container.addClass("markdown-rendered");
 	container.addClass("critic-comment-markdown");
 	const child = ctx.component.addChild(new MarkdownRenderChild(container));
 	wireCommentLinks(container, child, ctx);
-	void MarkdownRenderer.render(
+	return MarkdownRenderer.render(
 		ctx.app,
 		text,
 		container,
