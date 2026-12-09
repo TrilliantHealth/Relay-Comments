@@ -23,7 +23,17 @@ interface SidebarState {
 	editingCommentId: string | null;
 	locateItem: (item: unknown) => void;
 	startEditingComment: (mark: CriticMark, item: unknown) => void;
-	commitThreadReply: (item: unknown, mark: CriticMark, textarea: HTMLTextAreaElement) => Promise<void>;
+	commitThreadReply: (
+		item: unknown,
+		send: (value: string) => Promise<boolean>,
+		textarea: HTMLTextAreaElement,
+	) => Promise<void>;
+	plugin: { insertReplyToMark: (mark: CriticMark, value: string) => Promise<boolean> };
+}
+
+/** What the composer of a CriticMarkup thread sends a reply with. */
+function replyToMark(view: SidebarState): (value: string) => Promise<boolean> {
+	return (value) => view.plugin.insertReplyToMark(mark, value);
 }
 
 function fixture(inserted = true) {
@@ -66,14 +76,14 @@ test("posting a reply clears the draft before the single editor refresh", async 
 		expect(view.replyDrafts.has(item.id)).toBe(false);
 		expect(view.replyDraftItemId).toBeNull();
 	});
-	await view.commitThreadReply(item, mark, textarea);
+	await view.commitThreadReply(item, replyToMark(view), textarea);
 	expect(view.render).toHaveBeenCalledTimes(1);
 });
 
 test("a failed reply preserves its draft without rebuilding the composer", async () => {
 	const view = fixture(false);
 	const textarea = { value: "Keep this draft" } as HTMLTextAreaElement;
-	await view.commitThreadReply(item, mark, textarea);
+	await view.commitThreadReply(item, replyToMark(view), textarea);
 	expect(view.render).not.toHaveBeenCalled();
 	expect(textarea.value).toBe("Keep this draft");
 	expect(view.replyDrafts.get(item.id)).toBe("Keep this draft");

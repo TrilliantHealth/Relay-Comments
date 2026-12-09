@@ -66,6 +66,7 @@ import {
 	createReviewEditorExtension,
 	refreshReviewEditorUi,
 	setCommentDraftAnchor,
+	setSourceAnchors,
 	type ReviewEditorController,
 } from "./editor/extension";
 import {
@@ -89,6 +90,13 @@ import {
 	type CanvasViewLike,
 } from "./editor/surfaces";
 import { createReviewPostProcessor } from "./preview/postprocessor";
+import {
+	API_READY_EVENT,
+	ThreadSourceRegistry,
+	type RelayCommentsApi,
+	type SourceAnchor,
+	type SourceThreadEntry,
+} from "./api/thread-source";
 import { syncEditorFromReadingMode, syncReadingModeAfterEdit } from "./preview/save";
 import {
 	resolveSettings,
@@ -141,6 +149,8 @@ export interface ActiveReviewState {
 	nativeHighlights: NativeHighlight[];
 	activeMarkId: string | null;
 	commentDraft: CommentDraft | null;
+	/** Threads other plugins keep for this note (see src/api/thread-source.ts). */
+	sourceThreads: SourceThreadEntry[];
 }
 
 export interface CommentDraft {
@@ -150,6 +160,8 @@ export interface CommentDraft {
 	to: number;
 	selectedText: string;
 	nativeHighlight: boolean;
+	/** The thread source the comment goes to, when one takes new comments for the note. */
+	sourceId?: string;
 }
 
 export interface ReviewerIdentity {
@@ -228,6 +240,17 @@ export default class RelayCommentsPlugin
 	private externalCommentRefreshTimer: number | null = null;
 	private reviewSidebarOpenPromise: Promise<void> | null = null;
 	private sidebarRefreshTimer: number | null = null;
+	/** The source comment draft whose `addComment` is running. */
+	private commentDraftSaving: CommentDraft | null = null;
+	readonly threadSources = new ThreadSourceRegistry(
+		(path) => this.handleThreadSourceChange(path),
+		(sourceId, error) => console.error(`[Relay Comments] thread source "${sourceId}" failed`, error),
+	);
+	/** For other plugins: `app.plugins.plugins["relay-comments"].api`. */
+	readonly api: RelayCommentsApi = {
+		version: 1,
+		registerThreadSource: (source) => this.threadSources.register(source),
+	};
 	private identityRefreshTimer: number | null = null;
 	private canvasPins: CanvasCommentPins | null = null;
 	private previewShowTimer: number | null = null;
@@ -337,11 +360,13 @@ export default class RelayCommentsPlugin
 			this.refreshReviewSidebars();
 			this.canvasPins?.start();
 		});
+		this.app.workspace.trigger(API_READY_EVENT, this.api);
 	}
 
 	onunload(): void {
 		if (this.unloaded) return;
 		this.unloaded = true;
+		this.threadSources.clear();
 		this.identityRevision += 1;
 		for (const leaf of this.app.workspace.getLeavesOfType(VIEW_TYPE_CRITIC_REVIEW)) {
 			if (leaf.view instanceof ReviewSidebarView) leaf.view.dispose();
@@ -419,6 +444,15 @@ export default class RelayCommentsPlugin
 		const marks = parseCriticMarkup(text);
 		const from = Number(highlight.dataset.criticPreviewFrom);
 		const to = Number(highlight.dataset.criticPreviewTo);
+		// A thread source's anchor stands for its thread while the source still reports it.
+		if (
+			highlight.classList.contains("relay-source-preview-anchor") &&
+			this.sourceAnchors(markdownView.file.path).some(
+				(anchor) => anchor.from === from && anchor.to === to,
+			)
+		) {
+			return { path: markdownView.file.path, from, to };
+		}
 		if (
 			Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to > from &&
 			text.slice(from, to) === highlight.dataset.criticPreviewRaw &&
@@ -1046,6 +1080,19 @@ export default class RelayCommentsPlugin
 		);
 	}
 
+	/** A source comment resolves by its author id first, and shows its author's name otherwise. */
+	getReviewerIdentityForSourceComment(
+		comment: { author: string; authorId?: string },
+		filePath?: string | null,
+	): ReviewerIdentity {
+		const name = comment.author.trim() || undefined;
+		return this.getReviewerIdentityForAuthorValue(
+			comment.authorId?.trim() || name,
+			name,
+			filePath,
+		);
+	}
+
 	getReviewerIdentityForExternalAuthor(
 		author: string | null,
 		filePath?: string | null,
@@ -1406,7 +1453,29 @@ export default class RelayCommentsPlugin
 			activeMarkId: activeMark?.id ?? activeNativeHighlight?.id ?? null,
 			commentDraft:
 				this.commentDraft?.filePath === file.path ? this.commentDraft : null,
+			sourceThreads: this.threadSources.threadsFor(file.path),
 		};
+	}
+
+	/** `path` is the note whose threads changed; null (a source came or went) means every note. */
+	private handleThreadSourceChange(path: string | null): void {
+		if (this.unloaded) return;
+		this.scheduleReviewSidebarRefresh(0);
+		this.app.workspace.iterateAllLeaves((leaf) => {
+			if (!(leaf.view instanceof MarkdownView) || !leaf.view.file) return;
+			if (path !== null && leaf.view.file.path !== path) return;
+			const cm = this.getCodeMirrorEditor(leaf.view.editor);
+			cm?.dispatch({ effects: setSourceAnchors.of(this.sourceAnchors(leaf.view.file.path)) });
+			// Reading view marks anchors only as it renders, so render it again.
+			if (leaf.view.getMode() === "preview") leaf.view.previewMode.rerender(true);
+		});
+	}
+
+	sourceAnchors(path: string | null): SourceAnchor[] {
+		if (!path) return [];
+		return this.threadSources
+			.threadsFor(path)
+			.flatMap(({ thread }) => (thread.anchor ? [thread.anchor] : []));
 	}
 
 	getActiveExternalCommentState(): ExternalCommentState | null {
@@ -1475,6 +1544,13 @@ export default class RelayCommentsPlugin
 			({ from, to } = anchor);
 			selectedText = editorText.slice(from, to);
 		}
+		// A source that takes new comments for the note writes its own format,
+		// so CriticMarkup's limits on where a mark can go don't apply.
+		const source = this.threadSources.newCommentSource(filePath);
+		if (source) {
+			this.openCommentDraft({ filePath, from, to, selectedText, nativeHighlight: false, sourceId: source.id }, surface?.editorView ?? editorView ?? null);
+			return;
+		}
 		const marks = editorText ? parseCriticMarkup(editorText) : [];
 		const nativeHighlights = editorText
 			? parseNativeHighlights(editorText, marks)
@@ -1508,20 +1584,28 @@ export default class RelayCommentsPlugin
 			to = nativeHighlight.contentTo;
 			selectedText = nativeHighlight.text;
 		}
-		this.lastMarkdownPath = filePath;
+		this.openCommentDraft(
+			{ filePath, from, to, selectedText, nativeHighlight: nativeHighlight !== null },
+			surface?.editorView ?? editorView ?? null,
+		);
+	}
+
+	private openCommentDraft(
+		fields: Omit<CommentDraft, "id">,
+		editorView: CodeMirrorEditorView | null,
+	): void {
+		this.lastMarkdownPath = fields.filePath;
 		this.clearCommentDraftAnchor();
-		const draft: CommentDraft = {
-			id: ++this.commentDraftSequence,
-			filePath,
-			from,
-			to,
-			selectedText,
-			nativeHighlight: nativeHighlight !== null,
-		};
+		const draft: CommentDraft = { id: ++this.commentDraftSequence, ...fields };
 		this.commentDraft = draft;
-		this.commentDraftEditorView = surface?.editorView ?? editorView ?? null;
+		this.commentDraftEditorView = editorView;
 		this.commentDraftEditorView?.dispatch({
-			effects: setCommentDraftAnchor.of({ id: draft.id, filePath, from, to }),
+			effects: setCommentDraftAnchor.of({
+				id: draft.id,
+				filePath: draft.filePath,
+				from: draft.from,
+				to: draft.to,
+			}),
 		});
 		void this.openReviewSidebar();
 		this.refreshReviewSidebars();
@@ -1589,6 +1673,10 @@ export default class RelayCommentsPlugin
 	async commitCommentDraft(comment: string): Promise<void> {
 		if (!this.commentDraft) return;
 		const draft = this.commentDraft;
+		if (draft.sourceId !== undefined) {
+			await this.commitSourceCommentDraft(draft, comment);
+			return;
+		}
 		const initiatingEditorView = this.commentDraftEditorView;
 		const surface = initiatingEditorView
 			? this.findReviewEditorSurface(initiatingEditorView) ??
@@ -1676,6 +1764,33 @@ export default class RelayCommentsPlugin
 			);
 		}
 		this.syncReadingModeAfterEdit(refreshedEditor);
+		this.refreshReviewSidebars();
+	}
+
+	/**
+	 * The source writes the comment; the draft stays open if it refuses, so nothing typed is
+	 * lost. A second submit while the source works is ignored, or the comment would be written twice.
+	 */
+	private async commitSourceCommentDraft(draft: CommentDraft, comment: string): Promise<void> {
+		if (this.commentDraftSaving === draft) return;
+		const source = this.threadSources.newCommentSource(draft.filePath);
+		if (!source || source.id !== draft.sourceId || !source.addComment) {
+			new Notice("The plugin that keeps this note's comments isn't available; the comment wasn't saved.");
+			return;
+		}
+		if (this.refuseIfReadOnly(this.findReviewEditorSurfaceByPath(draft.filePath)?.editor)) return;
+		this.commentDraftSaving = draft;
+		try {
+			await source.addComment(draft.filePath, { from: draft.from, to: draft.to }, comment);
+		} catch (error) {
+			new Notice(`Couldn't save the comment: ${error instanceof Error ? error.message : String(error)}`);
+			return;
+		} finally {
+			this.commentDraftSaving = null;
+		}
+		if (this.unloaded || this.commentDraft !== draft) return;
+		this.commentDraft = null;
+		this.clearCommentDraftAnchor();
 		this.refreshReviewSidebars();
 	}
 

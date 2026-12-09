@@ -1296,3 +1296,25 @@ body.is-mobile .critic-composer-textarea::-webkit-scrollbar {
 .task-list-label.cm-critic-task-label {
 	margin-inline-end: 0.14em;
 }
+
+/* Threads from a thread source (src/api/thread-source.ts): replies nest under
+   the comment they answer, and a comment the reader hasn't read has a dot. */
+.critic-source-message {
+	margin-inline-start: calc(min(var(--critic-source-depth, 0), 6) * 12px);
+}
+
+.critic-source-unread .critic-comment-author::after {
+	content: "";
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	margin-inline-start: 6px;
+	border-radius: 50%;
+	background: var(--interactive-accent);
+	vertical-align: middle;
+}
+
+.critic-source-resolved .critic-message-text,
+.critic-source-thread-resolved .critic-card-quote {
+	color: var(--text-muted);
+}

@@ -12,6 +12,8 @@ import {
 	sectionSourceRange,
 } from "./sections";
 import { highlightColorClass } from "../markdown/highlights";
+import { visibleText } from "../critic/visible-text";
+import type { SourceAnchor } from "../api/thread-source";
 import { previewCommentComponents } from "./comment-components";
 import {
 	isCommentBodyRender,
@@ -25,6 +27,8 @@ import {
 export interface PreviewDisplayController {
 	getDisplayMode(path?: string | null): DisplayMode;
 	notifyRenderedCommentsChanged?(): void;
+	/** The anchors thread sources keep for a note (src/api/thread-source.ts). */
+	sourceAnchors?(path: string | null): SourceAnchor[];
 }
 
 const SKIP_TAGS = new Set([
@@ -163,9 +167,134 @@ export function createReviewPostProcessor(
 		rewriteSourceBackedElements(el, ctx, mode);
 		renderTextNodes(el, mode);
 		annotatePreviewAnchors(el, ctx);
+		annotateSourceAnchors(el, ctx, controller.sourceAnchors?.(ctx.sourcePath) ?? []);
 		appendSectionCommentComponents(el, ctx);
 		controller.notifyRenderedCommentsChanged?.();
 	};
+}
+
+/**
+ * Marks the rendered text of each thread-source anchor in this section, as the
+ * editor does: a source's markup is not CriticMarkup, so its anchors are found
+ * from their source ranges, by the text Reading view shows for them.
+ */
+export function annotateSourceAnchors(
+	root: HTMLElement,
+	ctx: Pick<MarkdownPostProcessorContext, "getSectionInfo">,
+	anchors: SourceAnchor[],
+): void {
+	if (anchors.length === 0) return;
+	const section = ctx.getSectionInfo(root);
+	const range = section ? sectionSourceRange(section) : null;
+	if (!section || !range) return;
+	for (const anchor of anchors) {
+		const from = Math.max(anchor.from, range.from);
+		const to = Math.min(anchor.to, range.to);
+		if (to <= from) continue;
+		const shown = shownText(section.text, from, to);
+		// The same words can appear earlier in the section; take the copy where the anchor is.
+		const near = shownText(section.text, range.from, from).length;
+		if (shown) markShownText(root, shown, near, anchor);
+	}
+}
+
+/** What Reading view shows for a slice of source: block syntax at the start of each later line,
+ * hidden inline syntax and HTML comments removed, entities decoded, whitespace collapsed. */
+export function shownText(text: string, from: number, to: number): string {
+	to = Math.min(to, text.length);
+	const marks = marksOf(text);
+	const lines: string[] = [];
+	let lineFrom = from;
+	while (lineFrom <= to) {
+		const newline = text.indexOf("\n", lineFrom);
+		const lineTo = newline < 0 || newline > to ? to : newline;
+		// The anchor starts after its first line's block syntax; later lines bring their own.
+		const start = lineFrom === from ? lineFrom : lineFrom + blockPrefixLength(text.slice(lineFrom, lineTo));
+		lines.push(visibleText(text, start, lineTo, marks).text);
+		if (lineTo >= to) break;
+		lineFrom = lineTo + 1;
+	}
+	return decodeEntities(lines.join(" ").replace(/<!--[\s\S]*?-->/g, ""))
+		.replace(/\s+/g, " ")
+		.trim();
+}
+
+const BLOCK_PREFIX = /^[ \t]*(?:>[ \t]?)*[ \t]*(?:(?:[-*+]|\d{1,9}[.)])[ \t]+(?:\[[ xX]\][ \t]+)?|#{1,6}[ \t]+)?/;
+
+function blockPrefixLength(line: string): number {
+	return BLOCK_PREFIX.exec(line)?.[0].length ?? 0;
+}
+
+const NAMED_ENTITIES: Record<string, string> = { amp: "&", lt: "<", gt: ">", quot: '"', apos: "'", nbsp: " " };
+
+function decodeEntities(text: string): string {
+	return text.replace(/&(#x[0-9a-f]+|#\d+|[a-z]+);/gi, (entity, name: string) => {
+		if (name[0] === "#") {
+			const code = name[1].toLowerCase() === "x" ? parseInt(name.slice(2), 16) : parseInt(name.slice(1), 10);
+			return Number.isFinite(code) ? String.fromCodePoint(code) : entity;
+		}
+		return NAMED_ENTITIES[name.toLowerCase()] ?? entity;
+	});
+}
+
+/**
+ * Where `shown` sits in a run of text nodes, matched with whitespace collapsed as
+ * `shownText` collapses it: the covered slice of each node, by node index.
+ */
+export function shownTextSpan(
+	nodeTexts: string[],
+	shown: string,
+	near = 0,
+): Array<{ node: number; from: number; to: number }> | null {
+	let joined = "";
+	const positions: Array<{ node: number; offset: number }> = [];
+	nodeTexts.forEach((data, node) => {
+		for (let offset = 0; offset < data.length; offset += 1) {
+			const char = /\s/.test(data[offset]) ? " " : data[offset];
+			if (char === " " && (joined.length === 0 || joined.endsWith(" "))) continue;
+			joined += char;
+			positions.push({ node, offset });
+		}
+	});
+	// Of the copies of `shown`, take the one closest to where the shown text before the anchor ends.
+	let at = -1;
+	for (let index = shown ? joined.indexOf(shown) : -1; index >= 0; index = joined.indexOf(shown, index + 1)) {
+		if (at < 0 || Math.abs(index - near) < Math.abs(at - near)) at = index;
+	}
+	if (at < 0) return null;
+	const start = positions[at];
+	const end = positions[at + shown.length - 1];
+	const span: Array<{ node: number; from: number; to: number }> = [];
+	for (let node = start.node; node <= end.node; node += 1) {
+		const from = node === start.node ? start.offset : 0;
+		const to = node === end.node ? end.offset + 1 : nodeTexts[node].length;
+		if (to > from) span.push({ node, from, to });
+	}
+	return span;
+}
+
+function markShownText(root: HTMLElement, shown: string, near: number, anchor: SourceAnchor): void {
+	const nodes: Text[] = [];
+	const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+		acceptNode: (node) => {
+			const parent = node.parentElement;
+			return !parent || shouldSkip(parent, true) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
+		},
+	});
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text);
+	const span = shownTextSpan(nodes.map((node) => node.data), shown, near);
+	if (!span) return;
+	// Wrap the covered part of each node, last first, so splitting one leaves the others' offsets as they were.
+	for (const { node: index, from, to } of span.reverse()) {
+		const node = nodes[index];
+		const part = from > 0 ? node.splitText(from) : node;
+		if (to - from < part.data.length) part.splitText(to - from);
+		const mark = createEl("mark", { cls: "critic-preview-thread-anchor relay-source-preview-anchor" });
+		mark.dataset.criticPreviewFrom = String(anchor.from);
+		mark.dataset.criticPreviewTo = String(anchor.to);
+		part.replaceWith(mark);
+		mark.appendChild(part);
+	}
 }
 
 function annotatePreviewAnchors(
@@ -522,13 +651,19 @@ function rewriteElementFromSourceRange(
 	return true;
 }
 
-function shouldSkip(el: HTMLElement): boolean {
+/**
+ * `allowInlineCode`: a code span's text counts, as it does for a thread source's anchor,
+ * which may cover one; a code block's still doesn't.
+ */
+function shouldSkip(el: HTMLElement, allowInlineCode = false): boolean {
 	// A cell being edited hosts its own CodeMirror view.
 	if (el.querySelector(".cm-editor")) return true;
+	const insideCodeBlock = el.closest("pre") !== null;
 	let current: HTMLElement | null = el;
 	while (current) {
+		const inlineCode = allowInlineCode && current.tagName === "CODE" && !insideCodeBlock;
 		if (
-			SKIP_TAGS.has(current.tagName) ||
+			(SKIP_TAGS.has(current.tagName) && !inlineCode) ||
 			current.matches(
 				".critic-preview-filtered-footnotes, .critic-preview-comment-component",
 			)

@@ -59,7 +59,12 @@ export function getSuggestionPreviewParts(
 
 /** Human date from a mark's metadata; raw string when unparseable. */
 export function formatMarkDate(mark: CriticMark): string | null {
-	const raw = mark.metadata?.date?.trim();
+	return formatDateText(mark.metadata?.date);
+}
+
+/** A stored date as the sidebar shows it; text that isn't a date comes back as written. */
+export function formatDateText(value: string | undefined): string | null {
+	const raw = value?.trim();
 	if (!raw) return null;
 	const date = new Date(raw);
 	if (Number.isNaN(date.getTime())) return raw;

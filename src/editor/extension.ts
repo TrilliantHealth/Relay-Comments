@@ -47,10 +47,13 @@ import { isEditorSelectionTrusted, isFragmentEditor } from "./selection-trust";
 import { editorAccessChanged, isEditorReadOnly } from "./access";
 import { allowHighlightColorChange } from "./highlight-access";
 import { DisposableCallbacks } from "./disposable-callbacks";
+import type { SourceAnchor } from "../api/thread-source";
 
 export const setCommentDraftAnchor =
 	StateEffect.define<CommentDraftAnchor | null>();
 export const refreshReviewEditorUi = StateEffect.define<null>();
+/** Replaces an editor's thread-source anchors (src/api/thread-source.ts) with a source's current ones. */
+export const setSourceAnchors = StateEffect.define<SourceAnchor[]>();
 
 export interface ReviewEditorController {
 	getDisplayMode(path?: string | null): DisplayMode;
@@ -95,6 +98,8 @@ export interface ReviewEditorController {
 		to: number,
 		selectedText: string,
 	): void;
+	/** The anchors thread sources keep for a note; a controller without sources leaves it out. */
+	sourceAnchors?(path: string | null): SourceAnchor[];
 }
 
 interface CommentButtonPlacement {
@@ -202,6 +207,33 @@ export function createReviewEditorExtension(
 				callbacks.wrap((view: EditorView) => view.state.field(field).atomics),
 			),
 		]),
+	});
+
+	// Thread sources' anchors, highlighted in live preview and source mode alike. They
+	// are mapped through edits so they stay on their text between a source's updates;
+	// the source's own markup is the source's to hide.
+	const sourceAnchorField = StateField.define<{ path: string | null; anchors: SourceAnchor[] }>({
+		create: callbacks.wrap((state: EditorState) => {
+			const path = readPath(state);
+			return { path, anchors: fittingAnchors(owner.controller?.sourceAnchors?.(path) ?? [], state) };
+		}),
+		update: callbacks.wrap(
+			(value: { path: string | null; anchors: SourceAnchor[] }, tr: Transaction) => {
+				for (const effect of tr.effects) {
+					if (effect.is(setSourceAnchors)) {
+						return { path: readPath(tr.state), anchors: fittingAnchors(effect.value, tr.state) };
+					}
+				}
+				const path = readPath(tr.state);
+				if (path !== value.path) {
+					return { path, anchors: fittingAnchors(owner.controller?.sourceAnchors?.(path) ?? [], tr.state) };
+				}
+				if (!tr.docChanged) return value;
+				return { path, anchors: mapSourceAnchors(value.anchors, tr) };
+			},
+		),
+		provide: (field) =>
+			EditorView.decorations.from(field, (value) => sourceAnchorDecorations(value.anchors)),
 	});
 
 	const commentDraftAnchorField = StateField.define<CommentDraftAnchor | null>({
@@ -614,7 +646,7 @@ export function createReviewEditorExtension(
 		: [];
 
 	return {
-		extension: [Prec.highest(criticField), commentDraftAnchorField, reviewViewPlugin, reviewEditorTheme, highlightAccess],
+		extension: [Prec.highest(criticField), sourceAnchorField, commentDraftAnchorField, reviewViewPlugin, reviewEditorTheme, highlightAccess],
 		dispose() {
 			owner.controller = null;
 			callbacks.dispose();
@@ -629,6 +661,44 @@ export function createReviewEditorExtension(
 			values.clear();
 		},
 	};
+}
+
+/**
+ * A source's anchors that fit the editor's text. A source may report ranges from text
+ * the editor no longer holds (the file before an unsaved deletion), and mapping a
+ * position past the end through a change throws, which would refuse every keystroke.
+ */
+export function fittingAnchors(anchors: SourceAnchor[], state: EditorState): SourceAnchor[] {
+	return anchors.filter(
+		(anchor) => anchor.from >= 0 && anchor.from <= anchor.to && anchor.to <= state.doc.length,
+	);
+}
+
+/** An anchor that edits shrink to nothing is dropped until its source sends it again. */
+export function mapSourceAnchors(anchors: SourceAnchor[], tr: Pick<Transaction, "changes">): SourceAnchor[] {
+	const mapped: SourceAnchor[] = [];
+	for (const anchor of anchors) {
+		const from = tr.changes.mapPos(anchor.from, 1);
+		const to = tr.changes.mapPos(anchor.to, -1);
+		if (to > from) mapped.push({ from, to });
+	}
+	return mapped;
+}
+
+function sourceAnchorDecorations(anchors: SourceAnchor[]): DecorationSet {
+	const ranges = anchors
+		.filter((anchor) => anchor.to > anchor.from)
+		.sort((a, b) => a.from - b.from || a.to - b.to)
+		.map((anchor) =>
+			Decoration.mark({
+				class: "cm-critic-comment-anchor cm-critic-thread-anchor cm-relay-source-anchor",
+				attributes: {
+					"data-critic-from": String(anchor.from),
+					"data-critic-to": String(anchor.to),
+				},
+			}).range(anchor.from, anchor.to),
+		);
+	return Decoration.set(ranges, true);
 }
 
 function mutationTouchesEmbeddedBlock(records: MutationRecord[]): boolean {

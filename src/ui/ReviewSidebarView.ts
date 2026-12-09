@@ -3,6 +3,7 @@ import {
 	ItemView,
 	Menu,
 	Modal,
+	Notice,
 	Platform,
 	Scope,
 	setIcon,
@@ -15,6 +16,7 @@ import {
 import { renderCommentBody } from "./comment-body";
 import {
 	findPrecedingWordRange,
+	formatDateText,
 	formatMarkDate,
 	isSuggestionMark,
 	normalizeWhitespace,
@@ -56,6 +58,13 @@ import {
 import { sidebarScrollTopForRender, sidebarSourceChanged } from "./sidebar-scroll";
 import { commentDraftKey } from "../editor/comment-draft-anchor";
 import {
+	anchoredText,
+	type SourceComment,
+	type SourceThread,
+	type SourceThreadEntry,
+	type ThreadSource,
+} from "../api/thread-source";
+import {
 	highlightColorClass,
 	highlightPresentation,
 	type HighlightColor,
@@ -95,11 +104,29 @@ type ReviewItem =
 			from: number;
 			to: number;
 			line: number;
+	  }
+	| {
+			/** A thread another plugin keeps (src/api/thread-source.ts); it performs every action. */
+			kind: "source-thread";
+			id: string;
+			type: "comment";
+			source: ThreadSource;
+			thread: SourceThread;
+			/** The text the anchor covers now; null for an orphan. */
+			anchorText: string | null;
+			/** The note the thread is in, which every action on it names. */
+			path: string;
+			/** An orphan sorts after every anchored item. */
+			from: number;
+			to: number;
+			line: number;
 	  };
 
 interface CommentHeaderOptions {
 	identity: ReviewerIdentity;
 	mark?: CriticMark;
+	/** A date for a header without a mark, as stored (ISO 8601). */
+	date?: string;
 	onEdit?: () => void;
 }
 
@@ -124,6 +151,10 @@ export class ReviewSidebarView extends ItemView {
 	/** The note the picked card belongs to; a pick made for an incoming note survives the switch. */
 	private pickSourceKey: string | null = null;
 	private readOnly = false;
+	/** For a source thread, the id of the comment its composer answers, when the reader picked one. */
+	private readonly sourceReplyTargets = new Map<string, string>();
+	/** Source comments already reported read, so a redraw doesn't report them again. */
+	private readonly sourceSeenSent = new Set<string>();
 	private replyDraftItemId: string | null = null;
 	private replyDraftTarget: DraftTarget | null = null;
 	private editingCommentId: string | null = null;
@@ -236,19 +267,21 @@ export class ReviewSidebarView extends ItemView {
 		const state = this.plugin.getActiveReviewState();
 		if (!state) return;
 
-		const validMarks = state.marks
-			.filter((mark) => mark.valid)
-			.sort((a, b) => a.from - b.from || a.to - b.to);
-		const item = buildReviewItems(
-			validMarks,
-			state.nativeHighlights,
-			state.text,
-		).find(
-			(candidate) => {
+		const items = reviewItemsFor(state);
+		// A source's anchor is highlighted where edits have mapped it, which can be ahead of
+		// the range its source last reported; the thread whose anchor overlaps it is the one.
+		const item =
+			items.find((candidate) => {
 				const target = getItemTargetRange(candidate);
 				return target.from === from && target.to === to;
-			},
-		);
+			}) ??
+			items.find(
+				(candidate) =>
+					candidate.kind === "source-thread" &&
+					candidate.anchorText !== null &&
+					candidate.from < to &&
+					candidate.to > from,
+			);
 		if (!item) return;
 
 		this.selectedItemId = item.id;
@@ -412,14 +445,7 @@ export class ReviewSidebarView extends ItemView {
 			return null;
 		}
 
-		const validMarks = state.marks
-			.filter((mark) => mark.valid)
-			.sort((a, b) => a.from - b.from || a.to - b.to);
-		const items = buildReviewItems(
-			validMarks,
-			state.nativeHighlights,
-			state.text,
-		);
+		const items = reviewItemsFor(state);
 		this.reconcileReplyDraft(items);
 		if (items.length > 0) {
 			root.createDiv({
@@ -812,6 +838,10 @@ export class ReviewSidebarView extends ItemView {
 			this.renderAnchoredThread(card, item, isThreadSelected, filePath);
 			return isThreadSelected;
 		}
+		if (item.kind === "source-thread") {
+			this.renderSourceThread(card, item, isThreadSelected, filePath);
+			return isThreadSelected;
+		}
 		if (item.kind === "native-highlight") {
 			const toolbar = card.createDiv({ cls: "critic-thread-toolbar" });
 			this.addCardActions(toolbar, item);
@@ -824,7 +854,7 @@ export class ReviewSidebarView extends ItemView {
 			this.renderReplyComposer(
 				card,
 				item,
-				item.highlight,
+				(value) => this.plugin.insertReplyToMark(item.highlight, value),
 				isThreadSelected,
 			);
 			return isThreadSelected;
@@ -838,7 +868,12 @@ export class ReviewSidebarView extends ItemView {
 			this.renderCommentHeader(card, { identity, mark: item.mark });
 		}
 		this.renderMarkBody(card, item.mark);
-		this.renderReplyComposer(card, item, item.mark, isThreadSelected);
+		this.renderReplyComposer(
+			card,
+			item,
+			(value) => this.plugin.insertReplyToMark(item.mark, value),
+			isThreadSelected,
+		);
 		return isThreadSelected;
 	}
 
@@ -882,12 +917,186 @@ export class ReviewSidebarView extends ItemView {
 
 		this.renderThreadMessages(card, item.comments, filePath, item);
 		if (!this.isEditingInItem(item)) {
+			const target =
+				item.comments[item.comments.length - 1] ?? reviewAnchorTarget(item.anchor);
 			this.renderReplyComposer(
 				card,
 				item,
-				item.comments[item.comments.length - 1] ?? reviewAnchorTarget(item.anchor),
+				(value) => this.plugin.insertReplyToMark(target, value),
 				selected,
 			);
+		}
+	}
+
+	private renderSourceThread(
+		card: HTMLElement,
+		item: Extract<ReviewItem, { kind: "source-thread" }>,
+		selected: boolean,
+		filePath: string,
+	): void {
+		card.addClass("critic-source-thread");
+		const toolbar = card.createDiv({ cls: "critic-thread-toolbar" });
+		this.addCardActions(toolbar, item);
+		const root = item.thread.comments[0];
+		const resolved = Boolean(root?.resolved);
+		if (item.anchorText) {
+			this.renderHighlightQuote(card, item.anchorText, "default");
+		} else {
+			const eyebrow = card.createDiv({ cls: "critic-card-eyebrow" });
+			eyebrow.createSpan({
+				cls: "critic-eyebrow-label",
+				text: item.thread.anchor ? "Comment" : "Comment on text that is gone",
+			});
+		}
+		if (resolved) {
+			card.addClass("critic-source-thread-resolved");
+			card.createDiv({ cls: "critic-card-eyebrow" }).createSpan({
+				cls: "critic-thread-preview-badge",
+				text: "Resolved",
+			});
+		}
+
+		const unread = item.thread.comments.filter((comment) => comment.unread);
+		// A resolved thread shows its first comment only, unless a reply in it is unread.
+		const shown = resolved && unread.length === 0 && !selected
+			? item.thread.comments.slice(0, 1)
+			: item.thread.comments;
+		const messages = card.createDiv({ cls: "critic-thread-messages" });
+		for (const comment of shown) {
+			this.renderSourceMessage(messages, item, comment, filePath);
+		}
+		if (selected && unread.length > 0) {
+			this.markSourceCommentsSeen(item, unread);
+		}
+
+		// The comment the reader picked, while it is still in the thread; else the last one.
+		const last = item.thread.comments[item.thread.comments.length - 1];
+		const picked = this.sourceReplyTargets.get(item.id);
+		const target = item.thread.comments.find((comment) => comment.id === picked) ?? last;
+		if (target) {
+			this.renderReplyComposer(
+				card,
+				item,
+				async (value) => {
+					const sent = await this.runSourceAction("reply", () =>
+						item.source.reply(item.path, target.id, value),
+					);
+					if (sent) this.sourceReplyTargets.delete(item.id);
+					return sent;
+				},
+				selected,
+				target === last ? "Reply…" : `Reply to ${target.author}…`,
+			);
+		}
+	}
+
+	private renderSourceMessage(
+		parent: HTMLElement,
+		item: Extract<ReviewItem, { kind: "source-thread" }>,
+		comment: SourceComment,
+		filePath: string,
+	): void {
+		const message = parent.createDiv({
+			cls: [
+				"critic-thread-message",
+				"critic-source-message",
+				...(comment.unread ? ["critic-source-unread"] : []),
+				...(comment.resolved ? ["critic-source-resolved"] : []),
+			],
+		});
+		message.setCssProps({ "--critic-source-depth": String(comment.depth) });
+		const identity = this.plugin.getReviewerIdentityForSourceComment(comment, filePath);
+		this.renderCommentHeader(message, { identity, date: comment.timestamp });
+		if (!this.readOnly) this.addSourceMessageActions(message, item, comment);
+		renderCommentBody(
+			message.createDiv({ cls: "critic-message-text" }),
+			comment.body,
+			{
+				app: this.app,
+				component: this.getCommentRenderScope(),
+				sourcePath: filePath,
+				hoverParent: this,
+			},
+		);
+	}
+
+	private addSourceMessageActions(
+		message: HTMLElement,
+		item: Extract<ReviewItem, { kind: "source-thread" }>,
+		comment: SourceComment,
+	): void {
+		const header = message.querySelector<HTMLElement>(".critic-comment-header");
+		if (!header) return;
+		const actions = header.createDiv({ cls: "critic-card-actions critic-message-actions" });
+		const button = actions.createEl("button", {
+			cls: "critic-icon-button",
+			attr: { "aria-label": "More actions" },
+		});
+		setTooltip(button, "More actions");
+		setIcon(button, "more-horizontal");
+		button.addEventListener("click", (event) => {
+			event.stopPropagation();
+			const menu = new Menu();
+			menu.addItem((menuItem) => {
+				menuItem.setTitle("Reply to this comment").setIcon("reply").onClick(() => {
+					this.sourceReplyTargets.set(item.id, comment.id);
+					this.selectedItemId = item.id;
+					this.replyDraftItemId = item.id;
+					this.replyDraftTarget = toDraftTarget(item);
+					this.render();
+				});
+			});
+			menu.addItem((menuItem) => {
+				menuItem.setTitle("Resolve").setIcon("check").onClick(() => {
+					void this.runSourceAction("resolve", () =>
+						item.source.resolve(item.path, comment.id),
+					);
+				});
+			});
+			if (item.source.delete) this.addSourceDeleteItem(menu, item, comment, "Delete");
+			menu.showAtMouseEvent(event);
+		});
+	}
+
+	private addSourceDeleteItem(
+		menu: Menu,
+		item: Extract<ReviewItem, { kind: "source-thread" }>,
+		comment: SourceComment | undefined,
+		title: string,
+	): void {
+		const remove = item.source.delete?.bind(item.source);
+		if (!comment || !remove) return;
+		menu.addItem((menuItem) => {
+			menuItem.setTitle(title).setIcon("trash").onClick(async () => {
+				if (!(await confirmDeleteComment(this.app))) return;
+				await this.runSourceAction("delete", () => remove(item.path, comment.id));
+			});
+		});
+	}
+
+	private markSourceCommentsSeen(
+		item: Extract<ReviewItem, { kind: "source-thread" }>,
+		unread: SourceComment[],
+	): void {
+		const fresh = unread.filter((comment) => !this.sourceSeenSent.has(`${item.id}\u0000${comment.id}`));
+		if (fresh.length === 0 || !item.source.seen) return;
+		try {
+			item.source.seen(item.path, fresh.map((comment) => comment.id));
+			for (const comment of fresh) this.sourceSeenSent.add(`${item.id}\u0000${comment.id}`);
+		} catch (error) {
+			console.error(`[Relay Comments] thread source "${item.source.id}" failed to mark comments read`, error);
+		}
+	}
+
+	/** Runs a source's action; a failure is reported and returns false, so a reply's text is kept. */
+	private async runSourceAction(label: string, action: () => Promise<void>): Promise<boolean> {
+		try {
+			await action();
+			return true;
+		} catch (error) {
+			const message = error instanceof Error ? error.message : String(error);
+			new Notice(`Couldn't ${label}: ${message}`);
+			return false;
 		}
 	}
 
@@ -959,7 +1168,9 @@ export class ReviewSidebarView extends ItemView {
 		this.renderAvatar(identity, options.identity);
 		const byline = identity.createDiv({ cls: "critic-comment-byline" });
 		byline.createDiv({ cls: "critic-comment-author", text: options.identity.name });
-		const date = options.mark ? formatMarkDate(options.mark) : null;
+		const date = options.mark
+			? formatMarkDate(options.mark)
+			: formatDateText(options.date);
 		if (date) {
 			byline.createDiv({ cls: "critic-comment-date", text: date });
 		}
@@ -1049,7 +1260,9 @@ export class ReviewSidebarView extends ItemView {
 	private addCardActions(parent: HTMLElement, item: ReviewItem): void {
 		if (this.readOnly) return;
 		const actions = parent.createDiv({ cls: "critic-card-actions" });
-		this.addResolveButton(actions, item);
+		// A source thread that is resolved stays resolved; the API has no reopening.
+		const resolvedSourceThread = item.kind === "source-thread" && Boolean(item.thread.comments[0]?.resolved);
+		if (!resolvedSourceThread) this.addResolveButton(actions, item);
 		if (itemHasSecondaryActions(item)) {
 			this.addOverflowMenu(actions, item);
 		}
@@ -1089,6 +1302,9 @@ export class ReviewSidebarView extends ItemView {
 					: item.kind === "mark" && isSuggestionMark(item.mark)
 						? item.mark
 						: null;
+			if (item.kind === "source-thread" && item.source.delete) {
+				this.addSourceDeleteItem(menu, item, item.thread.comments[0], "Delete thread");
+			}
 			if (suggestion) {
 				menu.addItem((menuItem) => {
 					menuItem
@@ -1254,6 +1470,10 @@ export class ReviewSidebarView extends ItemView {
 		this.pickSourceKey = this.lastRenderedSourceKey;
 		this.replyDraftItemId = item.id;
 		this.replyDraftTarget = toDraftTarget(item);
+		if (item.kind === "source-thread" && !item.anchorText) {
+			this.render();
+			return;
+		}
 		const range = getItemTargetRange(item);
 		this.plugin.locateReviewRange(range.from, range.to, {
 			focusEditor: false,
@@ -1377,8 +1597,9 @@ export class ReviewSidebarView extends ItemView {
 	private renderReplyComposer(
 		card: HTMLElement,
 		item: ReviewItem,
-		mark: CriticMark | NativeHighlight,
+		send: (value: string) => Promise<boolean>,
 		selected: boolean,
+		placeholder = "Reply…",
 	): void {
 		if (!selected || this.readOnly) {
 			return;
@@ -1389,7 +1610,7 @@ export class ReviewSidebarView extends ItemView {
 		});
 		const textarea = composer.createEl("textarea", {
 			cls: "critic-thread-textarea",
-			attr: { placeholder: "Reply…" },
+			attr: { placeholder },
 		});
 		textarea.value = this.replyDrafts.get(item.id) ?? "";
 		this.installTextareaEventGuards(textarea);
@@ -1402,7 +1623,7 @@ export class ReviewSidebarView extends ItemView {
 		const submit = this.addTextButton(
 			actions,
 			"Reply",
-			() => void this.commitThreadReply(item, mark, textarea),
+			() => void this.commitThreadReply(item, send, textarea),
 			{ primary: true },
 		);
 		this.addTextButton(actions, "Cancel", () => {
@@ -1412,7 +1633,7 @@ export class ReviewSidebarView extends ItemView {
 		bindSubmitToContent(textarea, submit, composer);
 		this.composerSubmits.set(textarea, () => {
 			if (!submit.disabled) {
-				void this.commitThreadReply(item, mark, textarea);
+				void this.commitThreadReply(item, send, textarea);
 			}
 		});
 		textarea.addEventListener("keydown", (event) => {
@@ -1425,7 +1646,7 @@ export class ReviewSidebarView extends ItemView {
 			if (!isComposerSubmitKey(event)) return;
 			event.preventDefault();
 			if (!submit.disabled) {
-				void this.commitThreadReply(item, mark, textarea);
+				void this.commitThreadReply(item, send, textarea);
 			}
 		});
 	}
@@ -1439,6 +1660,7 @@ export class ReviewSidebarView extends ItemView {
 			return;
 		}
 		this.replyDrafts.delete(item.id);
+		this.sourceReplyTargets.delete(item.id);
 		this.replyDraftItemId = null;
 		this.replyDraftTarget = null;
 		this.render();
@@ -1451,7 +1673,7 @@ export class ReviewSidebarView extends ItemView {
 
 	private async commitThreadReply(
 		item: ReviewItem,
-		mark: CriticMark | NativeHighlight,
+		send: (value: string) => Promise<boolean>,
 		textarea: HTMLTextAreaElement,
 	): Promise<void> {
 		const value = textarea.value.trim();
@@ -1461,7 +1683,7 @@ export class ReviewSidebarView extends ItemView {
 		this.replyDrafts.delete(item.id);
 		this.replyDraftItemId = null;
 		this.replyDraftTarget = null;
-		const inserted = await this.plugin.insertReplyToMark(mark, value);
+		const inserted = await send(value);
 		if (this.closed) return;
 		if (!inserted) {
 			textarea.value = previousValue;
@@ -1512,6 +1734,15 @@ export class ReviewSidebarView extends ItemView {
 	}
 
 	private resolveReviewItem(item: ReviewItem): void {
+		if (item.kind === "source-thread") {
+			const root = item.thread.comments[0];
+			if (root) {
+				void this.runSourceAction("resolve", () =>
+					item.source.resolve(item.path, root.id),
+				);
+			}
+			return;
+		}
 		if (item.kind === "anchored-comment") {
 			this.resolveThread(item);
 		} else if (item.kind === "native-highlight") {
@@ -1557,12 +1788,38 @@ function confirmDiscardDraft(app: App): Promise<boolean> {
 	});
 }
 
+function confirmDeleteComment(app: App): Promise<boolean> {
+	return new Promise((resolve) => {
+		new DiscardDraftModal(app, resolve, {
+			title: "Delete this comment?",
+			message: "The comment and every reply below it are removed from the note.",
+			keep: "Keep",
+			discard: "Delete",
+		}).open();
+	});
+}
+
+interface DiscardModalText {
+	title: string;
+	message: string;
+	keep: string;
+	discard: string;
+}
+
+const DISCARD_DRAFT_TEXT: DiscardModalText = {
+	title: "Discard draft?",
+	message: "Keep writing or discard this unsaved text.",
+	keep: "Keep writing",
+	discard: "Discard",
+};
+
 class DiscardDraftModal extends Modal {
 	private resolved = false;
 
 	constructor(
 		app: App,
 		private resolve: (discard: boolean) => void,
+		private text: DiscardModalText = DISCARD_DRAFT_TEXT,
 	) {
 		super(app);
 	}
@@ -1571,21 +1828,21 @@ class DiscardDraftModal extends Modal {
 		const { contentEl } = this;
 		contentEl.empty();
 		contentEl.addClass("critic-discard-modal");
-		contentEl.createEl("h2", { text: "Discard draft?" });
+		contentEl.createEl("h2", { text: this.text.title });
 		contentEl.createDiv({
 			cls: "critic-discard-message",
-			text: "Keep writing or discard this unsaved text.",
+			text: this.text.message,
 		});
 
 		const actions = contentEl.createDiv({ cls: "critic-discard-actions" });
 		const keepWriting = actions.createEl("button", {
 			cls: "mod-cta",
-			text: "Keep writing",
+			text: this.text.keep,
 			attr: { type: "button" },
 		});
 		keepWriting.addEventListener("click", () => this.keepWriting());
 		const discard = actions.createEl("button", {
-			text: "Discard",
+			text: this.text.discard,
 			attr: { type: "button" },
 		});
 		discard.addEventListener("click", () => this.discard());
@@ -1616,6 +1873,9 @@ class DiscardDraftModal extends Modal {
 }
 
 function getItemTargetRange(item: ReviewItem): { from: number; to: number } {
+	if (item.kind === "source-thread") {
+		return item.thread.anchor ?? { from: 0, to: 0 };
+	}
 	if (item.kind === "anchored-comment") {
 		return {
 			from: reviewAnchorFrom(item.anchor),
@@ -1629,6 +1889,13 @@ function getItemTargetRange(item: ReviewItem): { from: number; to: number } {
 }
 
 function toDraftTarget(item: ReviewItem): DraftTarget {
+	if (item.kind === "source-thread") {
+		return {
+			id: item.id,
+			signature: `${item.kind}\u0000${item.source.id}\u0000${item.thread.id}`,
+			from: item.from,
+		};
+	}
 	const type =
 		item.kind === "anchored-comment"
 			? reviewAnchorType(item.anchor)
@@ -1643,6 +1910,35 @@ function toDraftTarget(item: ReviewItem): DraftTarget {
 		id: item.id,
 		signature: `${item.kind}\u0000${type}\u0000${raw}`,
 		from: item.from,
+	};
+}
+
+/** The note's items in document order: CriticMarkup's, then each source's threads merged in, orphans last. */
+export function reviewItemsFor(state: ActiveReviewState): ReviewItem[] {
+	const validMarks = state.marks
+		.filter((mark) => mark.valid)
+		.sort((a, b) => a.from - b.from || a.to - b.to);
+	const items = buildReviewItems(validMarks, state.nativeHighlights, state.text);
+	if (state.sourceThreads.length === 0) return items;
+	const sourceItems = state.sourceThreads.map((entry) => sourceThreadItem(entry, state.text, state.file.path));
+	return [...items, ...sourceItems].sort((a, b) => a.from - b.from || a.to - b.to);
+}
+
+function sourceThreadItem({ source, thread }: SourceThreadEntry, text: string, path: string): ReviewItem {
+	const anchorText = anchoredText(text, thread.anchor);
+	const from = anchorText !== null && thread.anchor ? thread.anchor.from : Number.MAX_SAFE_INTEGER;
+	const to = anchorText !== null && thread.anchor ? thread.anchor.to : Number.MAX_SAFE_INTEGER;
+	return {
+		kind: "source-thread",
+		id: `source:${source.id}:${thread.id}`,
+		type: "comment",
+		source,
+		thread,
+		anchorText,
+		path,
+		from,
+		to,
+		line: anchorText === null ? 0 : text.slice(0, from).split("\n").length - 1,
 	};
 }
 
@@ -1712,7 +2008,7 @@ function buildReviewItems(
 }
 
 function isSelected(item: ReviewItem, activeMarkId: string | null): boolean {
-	if (!activeMarkId) return false;
+	if (!activeMarkId || item.kind === "source-thread") return false;
 	if (item.kind === "anchored-comment") {
 		return (
 			reviewAnchorId(item.anchor) === activeMarkId ||
@@ -1727,6 +2023,7 @@ function isSelected(item: ReviewItem, activeMarkId: string | null): boolean {
 
 function itemHasSecondaryActions(item: ReviewItem): boolean {
 	return (
+		(item.kind === "source-thread" && item.source.delete !== undefined) ||
 		(item.kind === "anchored-comment" &&
 			item.anchor.kind === "critic" &&
 			isSuggestionMark(item.anchor.mark)) ||
@@ -1762,6 +2059,7 @@ function bindSubmitToContent(
 function formatCounts(items: ReviewItem[]): string {
 	const comments = items.reduce((count, item) => {
 		if (item.kind === "anchored-comment") return count + item.comments.length;
+		if (item.kind === "source-thread") return count + item.thread.comments.length;
 		return count;
 	}, 0);
 	const suggestions = items.filter(
