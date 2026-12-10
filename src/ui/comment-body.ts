@@ -29,6 +29,11 @@ export interface CommentBodyContext {
 	openInNewTab?: boolean;
 	/** Called after a link navigates, so the surface can dismiss itself. */
 	onNavigate?: () => void;
+	/**
+	 * Open a link to a note on click, on a surface Obsidian doesn't handle links for (the
+	 * review sidebar). Other links are left to Obsidian.
+	 */
+	openInternalLinks?: boolean;
 }
 
 /**
@@ -95,6 +100,24 @@ function wireCommentLinks(
 		child.registerDomEvent(container, "click", open, { capture: true });
 		child.registerDomEvent(container, "auxclick", (event) => {
 			if (event.button === 1) open(event);
+		}, { capture: true });
+	}
+
+	if (ctx.openInternalLinks && !ctx.openInNewTab && !ctx.onNavigate) {
+		const openNoteLink = (event: MouseEvent): void => {
+			const anchor = eventAnchor(container, event);
+			if (!anchor?.classList.contains("internal-link")) return;
+			const target = anchor.getAttribute("data-href") ?? anchor.getAttribute("href");
+			if (!target) return;
+			event.preventDefault();
+			event.stopPropagation();
+			const newTab = Keymap.isModEvent(event) || event.type === "auxclick";
+			void ctx.app.workspace.openLinkText(target, ctx.sourcePath, newTab ? "tab" : false);
+		};
+		child.registerDomEvent(container, "click", openNoteLink, { capture: true });
+		// A middle-click opens a note link in a new tab, as on the canvas and in previews.
+		child.registerDomEvent(container, "auxclick", (event) => {
+			if (event.button === 1) openNoteLink(event);
 		}, { capture: true });
 	}
 

@@ -245,10 +245,17 @@ export function shownTextSpan(
 	nodeTexts: string[],
 	shown: string,
 	near = 0,
+	blockStarts: ReadonlySet<number> = new Set(),
 ): Array<{ node: number; from: number; to: number }> | null {
 	let joined = "";
 	const positions: Array<{ node: number; offset: number }> = [];
 	nodeTexts.forEach((data, node) => {
+		// A node that starts another block (a paragraph, a list item) follows a break the page
+		// shows as space, though no text node holds it.
+		if (blockStarts.has(node) && joined.length > 0 && !joined.endsWith(" ")) {
+			joined += " ";
+			positions.push(positions[positions.length - 1]);
+		}
 		for (let offset = 0; offset < data.length; offset += 1) {
 			const char = /\s/.test(data[offset]) ? " " : data[offset];
 			if (char === " " && (joined.length === 0 || joined.endsWith(" "))) continue;
@@ -293,14 +300,47 @@ export function markText(
 	decorate: (mark: HTMLElement) => void,
 ): boolean {
 	const nodes: Text[] = [];
-	const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT, {
+	// A text node starts a new line of rendered text after a hard break (`<br>`), or when its
+	// nearest block (by how the element displays, not its tag) differs from the previous
+	// node's; that line break shows as space, though no text node holds it.
+	const blockStarts = new Set<number>();
+	let breakPending = false;
+	const walker = root.ownerDocument.createTreeWalker(root, NodeFilter.SHOW_TEXT | NodeFilter.SHOW_ELEMENT, {
 		acceptNode: (node) => {
+			if (node.nodeType === Node.ELEMENT_NODE) {
+				return (node as Element).tagName === "BR" && laidOut(node as Element) ? NodeFilter.FILTER_ACCEPT : NodeFilter.FILTER_SKIP;
+			}
 			const parent = node.parentElement;
 			return !parent || shouldSkip(parent, true) ? NodeFilter.FILTER_REJECT : NodeFilter.FILTER_ACCEPT;
 		},
 	});
-	for (let node = walker.nextNode(); node; node = walker.nextNode()) nodes.push(node as Text);
-	const span = shownTextSpan(nodes.map((node) => node.data), shown, near);
+	const view = root.ownerDocument.defaultView;
+	// A hidden break (`display: none` on it or on an element around it) breaks no line.
+	function laidOut(el: Element): boolean {
+		for (let at: Element | null = el; at && at !== root.parentElement; at = at.parentElement) {
+			if (view?.getComputedStyle(at).display === "none") return false;
+		}
+		return true;
+	}
+	const blockOf = (node: Text): Element | null => {
+		for (let el = node.parentElement; el && el !== root.parentElement; el = el.parentElement) {
+			const display = view?.getComputedStyle(el).display ?? "";
+			if (display !== "" && !display.startsWith("inline") && display !== "contents") return el;
+		}
+		return root;
+	};
+	for (let node = walker.nextNode(); node; node = walker.nextNode()) {
+		if (node.nodeType === Node.ELEMENT_NODE) {
+			breakPending = true;
+			continue;
+		}
+		const text = node as Text;
+		const previous = nodes[nodes.length - 1];
+		if (previous && (breakPending || blockOf(text) !== blockOf(previous))) blockStarts.add(nodes.length);
+		breakPending = false;
+		nodes.push(text);
+	}
+	const span = shownTextSpan(nodes.map((node) => node.data), shown, near, blockStarts);
 	if (!span) return false;
 	// Wrap the covered part of each node, last first, so splitting one leaves the others' offsets as they were.
 	for (const { node: index, from, to } of span.reverse()) {

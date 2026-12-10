@@ -1332,3 +1332,10 @@ body.is-mobile .critic-composer-textarea::-webkit-scrollbar {
 	background-color: var(--text-highlight-bg);
 	color: inherit;
 }
+
+/* Obsidian turns text selection off across its interface; a source comment's text can be
+   selected, so a reply can be about part of it. */
+.critic-source-message .critic-message-text {
+	user-select: text;
+	cursor: text;
+}

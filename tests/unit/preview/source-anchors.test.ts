@@ -42,6 +42,14 @@ describe("shownTextSpan", () => {
 		]);
 	});
 
+	it("matches across paragraphs, whose break holds no text", () => {
+		expect(shownTextSpan(["one", "and two"], "one and two", 0, new Set([1]))).toEqual([
+			{ node: 0, from: 0, to: 3 },
+			{ node: 1, from: 0, to: 7 },
+		]);
+		expect(shownTextSpan(["one", "and two"], "one and two")).toBeNull();
+	});
+
 	it("finds nothing for text the section doesn't show", () => {
 		expect(shownTextSpan(["something else"], "dee dah")).toBeNull();
 	});

@@ -976,7 +976,8 @@ export class ReviewSidebarView extends ItemView {
 		// A reply about part of its parent marks that part in the parent's body, once that body is rendered.
 		for (const comment of shown) {
 			const parent = comment.quote && comment.parentId ? bodies.get(comment.parentId) : undefined;
-			const quote = comment.quote;
+			// The page collapses whitespace, so the quote is searched for collapsed too.
+			const quote = comment.quote?.replace(/\s+/g, " ").trim();
 			if (!parent || !quote) continue;
 			void parent.rendered.then(() => {
 				if (!parent.body.isConnected) return;
@@ -1004,7 +1005,8 @@ export class ReviewSidebarView extends ItemView {
 					return sent;
 				},
 				selected,
-				replyPlaceholder(target, target === last, quote),
+				// A comment picked from its menu is named, even the last one; the default reply isn't.
+				replyPlaceholder(target, target === last && target.id !== picked, quote),
 			);
 		}
 	}
@@ -1040,6 +1042,7 @@ export class ReviewSidebarView extends ItemView {
 			component: this.getCommentRenderScope(),
 			sourcePath: filePath,
 			hoverParent: this,
+			openInternalLinks: true,
 		});
 		if (!this.readOnly) this.addSourceMessageActions(message, item, comment, body);
 		// The card's mousedown leaves a press in a body alone, so a first drag over an
@@ -1110,6 +1113,12 @@ export class ReviewSidebarView extends ItemView {
 		this.replyDraftItemId = item.id;
 		this.replyDraftTarget = toDraftTarget(item);
 		this.render();
+		// Picking whom to answer means writing next; the placeholder still shows until typing starts.
+		this.containerEl
+			.querySelector<HTMLTextAreaElement>(
+				`[data-critic-item-id="${CSS.escape(item.id)}"] .critic-thread-textarea`,
+			)
+			?.focus();
 	}
 
 	private addSourceDeleteItem(
@@ -1190,6 +1199,7 @@ export class ReviewSidebarView extends ItemView {
 					component: this.getCommentRenderScope(),
 					sourcePath: filePath,
 					hoverParent: this,
+					openInternalLinks: true,
 				},
 			);
 		}
@@ -1984,15 +1994,19 @@ export function selectedQuote(selected: string): string | null {
 
 /** What a source thread's composer says it answers. */
 export function replyPlaceholder(
-	target: { author: string },
+	target: { author: string; body: string },
 	isLast: boolean,
 	quote: string | undefined,
 ): string {
-	if (quote) {
-		const short = quote.length > 40 ? `${quote.slice(0, 39)}…` : quote;
-		return `Reply to ${target.author} about “${short}”…`;
-	}
-	return isLast ? "Reply…" : `Reply to ${target.author}…`;
+	if (quote) return `Reply to ${target.author} about “${shortened(quote)}”…`;
+	if (isLast) return "Reply…";
+	// The comment picked from its menu, which may be anywhere in the thread: say which one.
+	const opening = target.body.replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
+	return opening ? `Reply to ${target.author}, “${shortened(opening)}”…` : `Reply to ${target.author}…`;
+}
+
+function shortened(text: string): string {
+	return text.length > 40 ? `${text.slice(0, 39).trimEnd()}…` : text;
 }
 
 /** The note's items in document order: CriticMarkup's, then each source's threads merged in, orphans last. */
