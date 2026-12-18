@@ -28,7 +28,7 @@ import {
 	COMMENT_LINK_HOVER_SOURCE,
 	renderCommentBody,
 } from "./ui/comment-body";
-import type { Extension, Text } from "@codemirror/state";
+import type { Extension } from "@codemirror/state";
 import { EditorView as CodeMirrorEditorView } from "@codemirror/view";
 import { parseCriticMarkup } from "./critic/parse";
 import { sanitizeCommentText } from "./critic/comment-text";
@@ -80,7 +80,6 @@ import {
 	getAddCommentTarget,
 } from "./editor/hotkeys";
 import { buildCommentDraftInsertion } from "./editor/comment-draft-anchor";
-import { commentDraftContentRange } from "./editor/comment-draft-range";
 import { renderedCalloutSelection } from "./editor/rendered-callout";
 import {
 	findCanvasEditorSurface,
@@ -90,6 +89,7 @@ import {
 	type CanvasViewLike,
 } from "./editor/surfaces";
 import { createReviewPostProcessor } from "./preview/postprocessor";
+import { syncEditorFromReadingMode, syncReadingModeAfterEdit } from "./preview/save";
 import {
 	resolveSettings,
 	RelayCommentsSettingTab,
@@ -135,6 +135,7 @@ import {
 export interface ActiveReviewState {
 	file: TFile;
 	editor: Editor;
+	text: string;
 	readOnly: boolean;
 	marks: CriticMark[];
 	nativeHighlights: NativeHighlight[];
@@ -149,8 +150,6 @@ export interface CommentDraft {
 	to: number;
 	selectedText: string;
 	nativeHighlight: boolean;
-	document: Text | null;
-	invalidated: boolean;
 }
 
 export interface ReviewerIdentity {
@@ -393,7 +392,7 @@ export default class RelayCommentsPlugin
 	/** The Reading-view comment highlight under a pointer target, if any. */
 	private previewAnchorAt(target: HTMLElement | null): HTMLElement | null {
 		const highlight = target?.closest<HTMLElement>(
-			".markdown-preview-view .critic-preview-highlight",
+			".markdown-preview-view .critic-preview-highlight, .markdown-preview-view .critic-preview-thread-anchor",
 		);
 		return highlight && highlight.dataset.criticFrom === undefined
 			? highlight
@@ -416,8 +415,18 @@ export default class RelayCommentsPlugin
 		});
 		const markdownView = view as MarkdownView | null;
 		if (!markdownView?.file) return null;
-		const text = markdownView.editor?.getValue() ?? markdownView.data;
+		const text = markdownView.getViewData();
 		const marks = parseCriticMarkup(text);
+		const from = Number(highlight.dataset.criticPreviewFrom);
+		const to = Number(highlight.dataset.criticPreviewTo);
+		if (
+			Number.isInteger(from) && Number.isInteger(to) && from >= 0 && to > from &&
+			text.slice(from, to) === highlight.dataset.criticPreviewRaw &&
+			runsTouching(text, marks, from, to).some((run) =>
+				reviewAnchorFrom(run.anchor) === from && reviewAnchorTo(run.anchor) === to)
+		) {
+			return { path: markdownView.file.path, from, to };
+		}
 		const match = matchRenderedAnchor(
 			text,
 			runsTouching(text, marks, 0, text.length),
@@ -462,6 +471,12 @@ export default class RelayCommentsPlugin
 	    that editor the reviewed one. */
 	notifyEditorDocumentChanged(editorView: CodeMirrorEditorView): void {
 		this.snapshotSelection(editorView);
+	}
+
+	notifyEditorAccessChanged(editorView: CodeMirrorEditorView): void {
+		if (this.getCurrentReviewEditorSurface()?.editorView !== editorView) return;
+		this.hideThreadPreview();
+		this.scheduleReviewSidebarRefresh(0);
 	}
 
 	notifyEditorDocumentReplaced(editorView: CodeMirrorEditorView): void {
@@ -1102,7 +1117,7 @@ export default class RelayCommentsPlugin
 			: this.findReviewEditorSurfaceByPath(filePath);
 		const editor = surface?.editor;
 		if (!surface || surface.file.path !== filePath || !editor) return null;
-		const text = editor.getValue();
+		const text = this.reviewSurfaceText(surface);
 		const marks = parseCriticMarkup(text);
 		const nativeHighlights = parseNativeHighlights(text, marks);
 
@@ -1366,13 +1381,15 @@ export default class RelayCommentsPlugin
 		const editor = surface?.editor;
 		if (!file || !editor) return null;
 
-		const text = editor.getValue();
+		const text = this.reviewSurfaceText(surface);
 		const marks = parseCriticMarkup(text);
 		const nativeHighlights = parseNativeHighlights(text, marks);
 		// The cursor thread comes from what CodeMirror reported for this
 		// document. While a pane loads another note, the editor's own cursor
 		// still points into the old one.
-		const selection = this.trustedSelection(surface.editorView);
+		const selection = editor.getValue() === text
+			? this.trustedSelection(surface.editorView)
+			: null;
 		const activeMark = selection
 			? markForRange(marks, selection.from, selection.to)
 			: null;
@@ -1382,6 +1399,7 @@ export default class RelayCommentsPlugin
 		return {
 			file,
 			editor,
+			text,
 			readOnly: this.editorIsReadOnly(editor),
 			marks,
 			nativeHighlights,
@@ -1441,36 +1459,31 @@ export default class RelayCommentsPlugin
 			return;
 		}
 		const editorText = surface?.editor.getValue();
+		// The anchor covers the text after its line's block syntax, so a
+		// selection that took in a heading marker still matches a complete
+		// native highlight on that heading.
 		if (editorText !== undefined) {
-			const range = commentDraftContentRange(editorText, from, to);
-			if (!range) {
-				new Notice("Select text within one block line to comment on it.");
+			const anchor = narrowAnchorRange(editorText, from, to);
+			if (!anchor) {
+				new Notice(
+					editorText.slice(from, to).trim()
+						? "Select text within one block to comment on it."
+						: "Select text to comment on.",
+				);
 				return;
 			}
-			({ from, to } = range);
+			({ from, to } = anchor);
 			selectedText = editorText.slice(from, to);
 		}
 		const marks = editorText ? parseCriticMarkup(editorText) : [];
 		const nativeHighlights = editorText
 			? parseNativeHighlights(editorText, marks)
 			: [];
-		// A complete native highlight is matched on the raw selection; any other
-		// selection anchors to the text after its line's block syntax.
 		const nativeHighlight = findNativeHighlightForSelection(
 			nativeHighlights,
 			from,
 			to,
 		);
-		if (!nativeHighlight && editorText) {
-			const anchor = narrowAnchorRange(editorText, from, to);
-			if (!anchor) {
-				new Notice("Select text to comment on.");
-				return;
-			}
-			from = anchor.from;
-			to = anchor.to;
-			selectedText = editorText.slice(from, to);
-		}
 		// CriticMarkup can't express overlapping marks.
 		if (
 			editorText &&
@@ -1504,8 +1517,6 @@ export default class RelayCommentsPlugin
 			to,
 			selectedText,
 			nativeHighlight: nativeHighlight !== null,
-			document: (surface?.editorView ?? editorView)?.state.doc ?? null,
-			invalidated: false,
 		};
 		this.commentDraft = draft;
 		this.commentDraftEditorView = surface?.editorView ?? editorView ?? null;
@@ -1522,16 +1533,12 @@ export default class RelayCommentsPlugin
 		from: number,
 		to: number,
 		selectedText: string,
-		document: Text,
-		invalidated: boolean,
 	): void {
 		const draft = this.commentDraft;
 		if (!draft || draft.id !== id || draft.filePath !== filePath) return;
 		draft.from = from;
 		draft.to = to;
-		draft.invalidated ||= invalidated;
-		draft.document = document;
-		if (!draft.invalidated) draft.selectedText = selectedText;
+		draft.selectedText = selectedText;
 		this.scheduleReviewSidebarRefresh(100);
 	}
 
@@ -1605,14 +1612,7 @@ export default class RelayCommentsPlugin
 			return;
 		}
 		if (this.refuseIfReadOnly(refreshedEditor)) return;
-		if (
-			draft.invalidated ||
-			refreshedSurface.editorView !== initiatingEditorView ||
-			draft.document !== refreshedSurface.editorView.state.doc
-		) {
-			new Notice("The commented text changed; select it again. Your draft has been kept.");
-			return;
-		}
+		this.syncReadingModeBeforeEdit(refreshedEditor);
 		const documentText = refreshedEditor.getValue();
 		const commentMarkup = this.formatAttachedCommentMarkup(comment, identity);
 		const marks = parseCriticMarkup(documentText);
@@ -1624,16 +1624,38 @@ export default class RelayCommentsPlugin
 					draft.to,
 				)
 			: null;
+		// The note may have changed around the draft, so its passage is
+		// narrowed again before the mark is written. A passage that no longer
+		// exists becomes a bare comment at its insertion point.
 		const range = nativeHighlight
 			? null
-			: commentDraftContentRange(documentText, draft.from, draft.to);
+			: draft.from === draft.to
+				? { from: draft.from, to: draft.to }
+				: narrowAnchorRange(documentText, draft.from, draft.to);
+		if (!nativeHighlight && !range) {
+			new Notice("The commented text changed; select it again.");
+			return;
+		}
+		// The editor's document can be replaced without telling the draft, for
+		// example by switching away from the note and back; its offsets then
+		// point into text the reviewer never selected.
 		if (
-			(draft.nativeHighlight && !nativeHighlight) ||
-			(!nativeHighlight && (!range || range.from !== draft.from || range.to !== draft.to)) ||
-			marks.some((mark) => mark.from < draft.to && mark.to > draft.from) ||
-			(!nativeHighlight && nativeHighlights.some((highlight) => highlight.from < draft.to && highlight.to > draft.from))
+			nativeHighlight
+				? nativeHighlight.text !== draft.selectedText
+				: draft.from !== draft.to &&
+					documentText.slice(draft.from, draft.to) !== draft.selectedText
 		) {
-			new Notice("The commented text changed; select it again within one block line.");
+			new Notice("The commented text changed; select it again.");
+			return;
+		}
+		// A rewrite of the note while the draft was open can leave its passage
+		// spanning other markup, which CriticMarkup can't nest. Keep the draft
+		// and its text so the reviewer can select the passage again.
+		if (
+			range &&
+			marks.some((mark) => mark.from < range.to && mark.to > range.from)
+		) {
+			new Notice("The commented text changed; select it again.");
 			return;
 		}
 		this.commentDraft = null;
@@ -1665,6 +1687,7 @@ export default class RelayCommentsPlugin
 				"relay-comments",
 			);
 		}
+		this.syncReadingModeAfterEdit(refreshedEditor);
 		this.refreshReviewSidebars();
 	}
 
@@ -1975,7 +1998,9 @@ export default class RelayCommentsPlugin
 	applyMarkActionFromSidebar(mark: CriticMark, action: CriticAction): void {
 		const editor = this.getCurrentReviewEditorSurface()?.editor;
 		if (!editor || this.refuseIfReadOnly(editor)) return;
+		this.syncReadingModeBeforeEdit(editor);
 		replaceMark(editor, mark, action);
+		this.syncReadingModeAfterEdit(editor);
 		this.refreshReviewSidebars();
 	}
 
@@ -1986,12 +2011,14 @@ export default class RelayCommentsPlugin
 	): void {
 		const editor = this.getCurrentReviewEditorSurface()?.editor;
 		if (!editor || this.refuseIfReadOnly(editor)) return;
+		this.syncReadingModeBeforeEdit(editor);
 		editor.replaceRange(
 			replacement,
 			editor.offsetToPos(fromOffset),
 			editor.offsetToPos(toOffset),
 			"relay-comments",
 		);
+		this.syncReadingModeAfterEdit(editor);
 		this.refreshReviewSidebars();
 	}
 
@@ -2012,7 +2039,9 @@ export default class RelayCommentsPlugin
 			this.findReviewEditorSurfaceByPath(path);
 		const refreshedEditor = refreshedSurface?.editor;
 		if (!refreshedEditor || refreshedSurface.file.path !== path) return false;
+		if (this.refuseIfReadOnly(refreshedEditor)) return false;
 		this.rememberReviewEditorSurface(refreshedSurface);
+		this.syncReadingModeBeforeEdit(refreshedEditor);
 		const cm = this.getCodeMirrorEditor(refreshedEditor);
 		const scrollTop = cm?.scrollDOM?.scrollTop;
 		refreshedEditor.replaceRange(
@@ -2021,6 +2050,7 @@ export default class RelayCommentsPlugin
 			undefined,
 			"relay-comments",
 		);
+		this.syncReadingModeAfterEdit(refreshedEditor);
 		this.refreshReviewSidebars();
 		if (typeof scrollTop === "number" && cm?.scrollDOM) {
 			window.requestAnimationFrame(() => {
@@ -2036,6 +2066,7 @@ export default class RelayCommentsPlugin
 		if (mark.type !== "comment") return false;
 		const editor = this.getCurrentReviewEditorSurface()?.editor;
 		if (!editor || this.refuseIfReadOnly(editor)) return false;
+		this.syncReadingModeBeforeEdit(editor);
 		const range = mark.ranges.commentText ?? [mark.contentFrom, mark.contentTo];
 		editor.replaceRange(
 			sanitizeCommentText(text),
@@ -2043,8 +2074,31 @@ export default class RelayCommentsPlugin
 			editor.offsetToPos(range[1]),
 			"relay-comments",
 		);
+		this.syncReadingModeAfterEdit(editor);
 		this.refreshReviewSidebars();
 		return true;
+	}
+
+	private syncReadingModeAfterEdit(editor: Editor): void {
+		this.app.workspace.iterateAllLeaves((leaf) => {
+			if (leaf.view instanceof MarkdownView) {
+				syncReadingModeAfterEdit(leaf.view, editor);
+			}
+		});
+	}
+
+	private syncReadingModeBeforeEdit(editor: Editor): void {
+		this.app.workspace.iterateAllLeaves((leaf) => {
+			if (!(leaf.view instanceof MarkdownView) || leaf.view.editor !== editor) return;
+			const cm = this.getCodeMirrorEditor(editor) as CodeMirrorEditorView | null;
+			if (cm) syncEditorFromReadingMode(leaf.view, cm);
+		});
+	}
+
+	private reviewSurfaceText(surface: ReviewEditorSurface): string {
+		return surface.kind === "markdown" && surface.leaf.view instanceof MarkdownView
+			? surface.leaf.view.getViewData()
+			: surface.editor.getValue();
 	}
 
 	private formatCommentMarkup(

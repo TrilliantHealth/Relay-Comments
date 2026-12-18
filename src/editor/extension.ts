@@ -2,6 +2,7 @@
 import {
 	editorInfoField,
 	editorLivePreviewField,
+	requireApiVersion,
 	setIcon,
 	setTooltip,
 } from "obsidian";
@@ -9,11 +10,10 @@ import {
 	Prec,
 	StateEffect,
 	StateField,
-	type EditorState,
+	EditorState,
 	type Extension,
 	type Range,
 	type Transaction,
-	type Text,
 } from "@codemirror/state";
 import {
 	Decoration,
@@ -44,7 +44,8 @@ import {
 	type NativeHighlight,
 } from "../markdown/highlights";
 import { isEditorSelectionTrusted, isFragmentEditor } from "./selection-trust";
-import { isEditorReadOnly } from "./access";
+import { editorAccessChanged, isEditorReadOnly } from "./access";
+import { allowHighlightColorChange } from "./highlight-access";
 import { DisposableCallbacks } from "./disposable-callbacks";
 
 export const setCommentDraftAnchor =
@@ -76,6 +77,8 @@ export interface ReviewEditorController {
 	notifyEditorSelectionChanged(editorView?: EditorView): void;
 	/** The document changed under an unchanged selection, as a background edit does. */
 	notifyEditorDocumentChanged(editorView: EditorView): void;
+	/** Permissions can change without an edit or a selection transaction. */
+	notifyEditorAccessChanged(editorView: EditorView): void;
 	/** Obsidian loaded another document into this editor; its selection is not yet meaningful. */
 	notifyEditorDocumentReplaced(editorView: EditorView): void;
 	startCommentDraft(
@@ -91,8 +94,6 @@ export interface ReviewEditorController {
 		from: number,
 		to: number,
 		selectedText: string,
-		document: Text,
-		invalidated: boolean,
 	): void;
 }
 
@@ -175,6 +176,7 @@ export function createReviewEditorExtension(
 				false;
 			if (
 				!tr.docChanged &&
+				!editorAccessChanged(tr.startState, tr.state) &&
 				domLivePreview === value.domLivePreview &&
 				livePreview === value.livePreview &&
 				readPath(tr.state) === value.path
@@ -183,6 +185,7 @@ export function createReviewEditorExtension(
 			}
 			if (
 				tr.docChanged &&
+				!editorAccessChanged(tr.startState, tr.state) &&
 				livePreview &&
 				domLivePreview === value.domLivePreview &&
 				livePreview === value.livePreview &&
@@ -209,9 +212,13 @@ export function createReviewEditorExtension(
 					value = effect.value;
 				}
 			}
-			if (!value) return value;
-			if (readPath(tr.state) !== value.filePath) return { ...value, invalidated: true };
-			if (!tr.docChanged) return value;
+			if (
+				!value ||
+				!tr.docChanged ||
+				readPath(tr.state) !== value.filePath
+			) {
+				return value;
+			}
 			return mapCommentDraftAnchor(value, tr.changes, tr.startState.doc);
 		}),
 	});
@@ -345,6 +352,7 @@ export function createReviewEditorExtension(
 
 		update(update: ViewUpdate): void {
 			this.observeSourceView();
+			const accessChanged = editorAccessChanged(update.startState, update.state);
 			const refreshUi = update.transactions.some((transaction) =>
 				transaction.effects.some((effect) =>
 					effect.is(refreshReviewEditorUi),
@@ -352,17 +360,16 @@ export function createReviewEditorExtension(
 			);
 			const draftAnchor = update.state.field(commentDraftAnchorField);
 			if (
+				update.docChanged &&
 				draftAnchor &&
-				(update.docChanged || update.startState.field(commentDraftAnchorField) !== draftAnchor)
+				readPath(update.state) === draftAnchor.filePath
 			) {
 				owner.controller?.updateCommentDraftAnchor(
 					draftAnchor.id,
 					draftAnchor.filePath,
 					draftAnchor.from,
 					draftAnchor.to,
-					draftAnchor.invalidated ? "" : update.state.sliceDoc(draftAnchor.from, draftAnchor.to),
-					update.state.doc,
-					draftAnchor.invalidated ?? false,
+					update.state.sliceDoc(draftAnchor.from, draftAnchor.to),
 				);
 			}
 			// Fragment offsets are the cell's, not the note's. Once the pane's
@@ -375,6 +382,7 @@ export function createReviewEditorExtension(
 				this.awaitingLoad = true;
 			}
 			if (!this.fragment) {
+				if (accessChanged) owner.controller?.notifyEditorAccessChanged(this.view);
 				if (
 					this.awaitingLoad &&
 					!update.selectionSet &&
@@ -397,8 +405,7 @@ export function createReviewEditorExtension(
 				update.startState.field(criticField) !==
 					update.state.field(criticField) ||
 				update.startState.field(commentDraftAnchorField) !== draftAnchor ||
-				isEditorReadOnly({ state: update.startState }) !==
-					isEditorReadOnly({ state: update.state })
+				accessChanged
 			) {
 				this.scheduleCommentButtonUpdate();
 			}
@@ -602,9 +609,12 @@ export function createReviewEditorExtension(
 		}
 	}
 	const reviewViewPlugin = ViewPlugin.define(callbacks.wrap((view: EditorView) => new ReviewViewPlugin(view)));
+	const highlightAccess = requireApiVersion("1.14.0")
+		? EditorState.changeFilter.of(callbacks.wrap(allowHighlightColorChange))
+		: [];
 
 	return {
-		extension: [Prec.highest(criticField), commentDraftAnchorField, reviewViewPlugin, reviewEditorTheme],
+		extension: [Prec.highest(criticField), commentDraftAnchorField, reviewViewPlugin, reviewEditorTheme, highlightAccess],
 		dispose() {
 			owner.controller = null;
 			callbacks.dispose();
@@ -718,6 +728,9 @@ function buildDecorationsInner(
 	const text = state.doc.toString();
 	const path = readPath(state);
 	const mode = controller.getDisplayMode(path);
+	// Obsidian owns the inline swatch and its menu from 1.14 onward. Our
+	// replacement must leave its emoji range free, but only in writable views.
+	const nativeHighlightColors = requireApiVersion("1.14.0") && !isEditorReadOnly({ state });
 	const ranges: Array<Range<Decoration>> = [];
 	const atomRanges: Array<Range<Decoration>> = [];
 	const marks = parseCriticMarkup(text);
@@ -785,6 +798,7 @@ function buildDecorationsInner(
 				attached.length > 0
 					? "cm-critic-thread-anchor"
 					: "cm-critic-suggestion-anchor",
+				nativeHighlightColors,
 			);
 		}
 
@@ -797,6 +811,9 @@ function buildDecorationsInner(
 
 	for (const run of anchoredComments.nativeThreads) {
 		const highlight = run.anchor.highlight;
+		if (!nativeHighlightColors && highlight.emoji) {
+			addReplace(ranges, highlight.from + 2, highlight.contentFrom);
+		}
 		if (mode !== "clean") {
 			addMark(
 				ranges,
@@ -837,6 +854,7 @@ function decorateReview(
 	ranges: Array<Range<Decoration>>,
 	threadAttrs?: Record<string, string>,
 	anchorClass = "cm-critic-thread-anchor",
+	nativeHighlightColors = false,
 ): void {
 	hideDelimiters(mark, ranges);
 	const taskPrefixes = addCriticTaskPrefixDecorations(text, mark, ranges, callbacks);
@@ -892,7 +910,7 @@ function decorateReview(
 			if (presentation.prefixLength > 0) {
 				addReplace(
 					ranges,
-					mark.contentFrom,
+					mark.contentFrom + (nativeHighlightColors ? (presentation.emoji?.length ?? 0) : 0),
 					mark.contentFrom + presentation.prefixLength,
 				);
 			}
