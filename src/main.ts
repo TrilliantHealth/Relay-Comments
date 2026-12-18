@@ -150,6 +150,7 @@ export interface CommentDraft {
 	to: number;
 	selectedText: string;
 	nativeHighlight: boolean;
+	invalidated?: boolean;
 }
 
 export interface ReviewerIdentity {
@@ -1533,12 +1534,14 @@ export default class RelayCommentsPlugin
 		from: number,
 		to: number,
 		selectedText: string,
+		invalidated: boolean,
 	): void {
 		const draft = this.commentDraft;
 		if (!draft || draft.id !== id || draft.filePath !== filePath) return;
 		draft.from = from;
 		draft.to = to;
 		draft.selectedText = selectedText;
+		draft.invalidated ||= invalidated;
 		this.scheduleReviewSidebarRefresh(100);
 	}
 
@@ -1636,6 +1639,12 @@ export default class RelayCommentsPlugin
 			new Notice("The commented text changed; select it again.");
 			return;
 		}
+		// An external rewrite swallowed the passage together with text on both
+		// sides, so where it now sits can't be told from the edit alone.
+		if (draft.invalidated) {
+			new Notice("The commented text changed; select it again.");
+			return;
+		}
 		// The editor's document can be replaced without telling the draft, for
 		// example by switching away from the note and back; its offsets then
 		// point into text the reviewer never selected.
@@ -1654,6 +1663,17 @@ export default class RelayCommentsPlugin
 		if (
 			range &&
 			marks.some((mark) => mark.from < range.to && mark.to > range.from)
+		) {
+			new Notice("The commented text changed; select it again.");
+			return;
+		}
+		// A native highlight can appear around an ordinary draft's passage when
+		// the note is reloaded; CriticMarkup can't nest inside it.
+		if (
+			range &&
+			nativeHighlights.some(
+				(highlight) => highlight.from < range.to && highlight.to > range.from,
+			)
 		) {
 			new Notice("The commented text changed; select it again.");
 			return;

@@ -1,4 +1,5 @@
-import { EditorState } from "@codemirror/state";
+import { ChangeSet, EditorState } from "@codemirror/state";
+import { mapCommentDraftAnchor } from "src/editor/comment-draft-anchor";
 import RelayCommentsPlugin from "src/main";
 import { Notice } from "obsidian";
 
@@ -66,6 +67,44 @@ test("saves a comment on an unchanged native highlight", async () => {
 test("keeps the draft when a different native highlight sits at the draft's offsets", async () => {
 	const { plugin, draft, editor, replaceDocument } = fixture("==target==", true);
 	replaceDocument("==budget==");
+	await plugin.commitCommentDraft("body");
+	expect(editor.replaceRange).not.toHaveBeenCalled();
+	expect(plugin.commentDraft).toBe(draft);
+});
+
+function remap(before: string, after: string, from: number, to: number) {
+	return mapCommentDraftAnchor(
+		{ id: 1, filePath: "note.md", from, to },
+		ChangeSet.of({ from: 0, to: before.length, insert: after }, before.length),
+		EditorState.create({ doc: before }).doc,
+	);
+}
+
+test("a rewrite that swallows the passage and text on both sides invalidates the draft", () => {
+	expect(remap("one target two", "new target end", 4, 10).invalidated).toBe(true);
+});
+
+test.each([
+	["replacing just the passage", "one target two", "one changed two"],
+	["editing only text before it", "one target two", "new target two"],
+	["editing only text after it", "one target two", "one target end"],
+])("%s leaves the draft valid", (_name, before, after) => {
+	expect(remap(before, after, 4, 10).invalidated).toBe(false);
+});
+
+test("keeps the draft after a rewrite that swallowed the passage and its surroundings", async () => {
+	const { plugin, draft, editor } = fixture("one target two");
+	draft.invalidated = true;
+	await plugin.commitCommentDraft("body");
+	expect(editor.replaceRange).not.toHaveBeenCalled();
+	expect(plugin.commentDraft).toBe(draft);
+});
+
+test("keeps the draft when a reload wraps its passage in a native highlight", async () => {
+	const { plugin, draft, editor, replaceDocument } = fixture("a target b");
+	replaceDocument("a ==target== b");
+	draft.from = 4;
+	draft.to = 10;
 	await plugin.commitCommentDraft("body");
 	expect(editor.replaceRange).not.toHaveBeenCalled();
 	expect(plugin.commentDraft).toBe(draft);

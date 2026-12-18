@@ -94,6 +94,7 @@ export interface ReviewEditorController {
 		from: number,
 		to: number,
 		selectedText: string,
+		invalidated: boolean,
 	): void;
 }
 
@@ -370,6 +371,7 @@ export function createReviewEditorExtension(
 					draftAnchor.from,
 					draftAnchor.to,
 					update.state.sliceDoc(draftAnchor.from, draftAnchor.to),
+					draftAnchor.invalidated ?? false,
 				);
 			}
 			// Fragment offsets are the cell's, not the note's. Once the pane's

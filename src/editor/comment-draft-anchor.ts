@@ -10,6 +10,8 @@ export interface CommentDraftAnchor {
 	filePath: string;
 	from: number;
 	to: number;
+	/** A replacement swallowed the passage along with text on both sides, so its location is ambiguous. */
+	invalidated?: boolean;
 }
 
 /**
@@ -28,8 +30,15 @@ export function mapCommentDraftAnchor(
 	before: Text,
 ): CommentDraftAnchor {
 	const narrowed = narrowToDifferingText(changes, before);
+	let invalidated = anchor.invalidated ?? false;
+	if (anchor.from < anchor.to) {
+		narrowed.iterChangedRanges((fromA, toA) => {
+			if (fromA < anchor.from && toA > anchor.to) invalidated = true;
+		});
+	}
 	return {
 		...anchor,
+		invalidated,
 		from: narrowed.mapPos(anchor.from, -1),
 		to: narrowed.mapPos(anchor.to, 1),
 	};
