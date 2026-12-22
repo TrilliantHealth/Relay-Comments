@@ -44,6 +44,11 @@ export interface SourceThread {
 	anchor: SourceAnchor | null;
 	/** In tree order: each comment after its parent. */
 	comments: SourceComment[];
+	/**
+	 * The comment a reply to the thread answers when the reader picks none, such as the end
+	 * of the latest open exchange; the thread's last comment when unset or not in it.
+	 */
+	replyTo?: string;
 }
 
 export interface SourceReplyTarget {

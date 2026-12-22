@@ -1,4 +1,4 @@
-import { replyPlaceholder, reviewItemsFor, selectedQuote } from "src/ui/ReviewSidebarView";
+import { replyPlaceholder, reviewItemsFor, selectedQuote, sourceReplyTarget } from "src/ui/ReviewSidebarView";
 import { parseCriticMarkup } from "src/critic/parse";
 import type { ActiveReviewState } from "src/main";
 import type { SourceThread, ThreadSource } from "src/api/thread-source";
@@ -69,4 +69,17 @@ test("a picked comment with a long opening is cut short in the composer", () => 
 	const target = { author: "Ann", body: "Here's the beginning of a message that goes on for a while" };
 
 	expect(replyPlaceholder(target, false, undefined)).toBe("Reply to Ann, “Here's the beginning of a message that…”…");
+});
+
+test.each([
+	["the source's choice, when the reader picked none", "open", undefined, "open"],
+	["the reader's pick over the source's choice", "open", "q", "q"],
+	["the last comment, when the source names one not in the thread", "gone", undefined, "closed"],
+])("a card's reply goes to %s", (_label, replyTo, picked, expected) => {
+	const comment = (id: string, parentId: string | null) => ({ id, parentId, level: 0, author: "Sam", body: "b", resolved: false, unread: false });
+	const thread = { id: "q", anchor: null, replyTo, comments: [comment("q", null), comment("open", "q"), comment("closed", "q")] };
+
+	const result = sourceReplyTarget(thread, picked);
+
+	expect(result?.id).toBe(expected);
 });

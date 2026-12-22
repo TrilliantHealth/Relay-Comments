@@ -1,4 +1,4 @@
-import { branchColumns, type BranchComment } from "src/ui/source-branches";
+import { branchColumns, branchesHangFrom, type BranchComment } from "src/ui/source-branches";
 
 function c(id: string, parentId: string | null, level: number): BranchComment {
 	return { id, parentId, level };
@@ -85,4 +85,20 @@ test("past the cap, the branches above keep their columns and the deeper marks g
 		["through", "last"],
 		["last"],
 	]);
+});
+
+test("branches hang from the comment they branch from, and only where a branch is drawn", () => {
+	const comments = [
+		c("q", null, 0),
+		c("a", "q", 0),
+		c("on", "a", 1),
+		c("on2", "on", 1),
+		c("which", "a", 1),
+		c("deep", "which", 2),
+		c("deeper", "which", 2),
+	];
+
+	const result = branchesHangFrom(comments, 1);
+
+	expect(result).toEqual(new Set(["a"]));
 });

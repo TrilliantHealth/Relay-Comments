@@ -4,10 +4,10 @@
  * branch, and a reply at its parent's level carries on its parent's line. Each comment
  * gets one column per level, drawn as
  *
- *     Caleb · rename this function?
+ *     Sam · rename this function?
  *     ├ reviewer · to_fraction reads better       start   (a later branch follows)
  *     │ ├ author · agreed, renamed it             through, start
- *     │ └ Caleb · or kitchen_fraction?            through, last
+ *     │ └ Sam · or kitchen_fraction?              through, last
  *     │   reviewer · fine by me                   through, none
  *     └ author · it's used in three places        last
  *
@@ -58,4 +58,24 @@ export function branchColumns(comments: readonly BranchComment[], maxColumns = 6
 		}
 		return columns.slice(0, maxColumns);
 	});
+}
+
+/**
+ * The comments whose branches hang from them: each has a shown reply that starts a branch
+ * in a column that is drawn. The sidebar indents such a comment's body one column and
+ * draws the branches' line down beside it, so they read as hanging from it:
+ *
+ *     Sam · why eighths and not thirds?
+ *     │ body of Sam's comment
+ *     ├ reviewer · thirds are common
+ *     └ author · eighths match a standard cup set
+ */
+export function branchesHangFrom(comments: readonly BranchComment[], maxColumns = 6): Set<string> {
+	const byId = new Map(comments.map((comment) => [comment.id, comment]));
+	const hanging = new Set<string>();
+	for (const comment of comments) {
+		const parent = comment.parentId === null ? undefined : byId.get(comment.parentId);
+		if (parent && comment.level > parent.level && comment.level <= maxColumns) hanging.add(parent.id);
+	}
+	return hanging;
 }

@@ -13,7 +13,7 @@ import {
 	type IconName,
 	type WorkspaceLeaf,
 } from "obsidian";
-import { branchColumns, type BranchColumn } from "./source-branches";
+import { branchColumns, branchesHangFrom, type BranchColumn } from "./source-branches";
 import { renderCommentBody } from "./comment-body";
 import {
 	findPrecedingWordRange,
@@ -972,8 +972,12 @@ export class ReviewSidebarView extends ItemView {
 		const messages = card.createDiv({ cls: "critic-thread-messages" });
 		const bodies = new Map<string, { body: HTMLElement; rendered: Promise<void> }>();
 		const columns = branchColumns(shown);
+		const hanging = branchesHangFrom(shown);
 		shown.forEach((comment, index) => {
-			bodies.set(comment.id, this.renderSourceMessage(messages, item, comment, filePath, columns[index] ?? []));
+			bodies.set(
+				comment.id,
+				this.renderSourceMessage(messages, item, comment, filePath, columns[index] ?? [], hanging.has(comment.id)),
+			);
 		});
 		// A reply about part of its parent marks that part in the parent's body, once that body is rendered.
 		for (const comment of shown) {
@@ -990,10 +994,8 @@ export class ReviewSidebarView extends ItemView {
 			this.markSourceCommentsSeen(item, unread);
 		}
 
-		// The comment the reader picked, while it is still in the thread; else the last one.
-		const last = item.thread.comments[item.thread.comments.length - 1];
 		const picked = this.sourceReplyTargets.get(item.id);
-		const target = item.thread.comments.find((comment) => comment.id === picked) ?? last;
+		const target = sourceReplyTarget(item.thread, picked);
 		const quote = target && target.id === picked ? this.sourceReplyQuotes.get(item.id) : undefined;
 		if (target) {
 			this.renderReplyComposer(
@@ -1008,7 +1010,7 @@ export class ReviewSidebarView extends ItemView {
 				},
 				selected,
 				// A comment picked from its menu is named, even the last one; the default reply isn't.
-				replyPlaceholder(target, target === last && target.id !== picked, quote),
+				replyPlaceholder(target, target.id !== picked, quote),
 			);
 		}
 	}
@@ -1024,11 +1026,13 @@ export class ReviewSidebarView extends ItemView {
 		comment: SourceComment,
 		filePath: string,
 		columns: readonly BranchColumn[],
+		branchesHang: boolean,
 	): { body: HTMLElement; rendered: Promise<void> } {
 		const message = parent.createDiv({
 			cls: [
 				"critic-thread-message",
 				"critic-source-message",
+				...(branchesHang ? ["critic-source-branches-hang"] : []),
 				...(comment.unread ? ["critic-source-unread"] : []),
 				...(comment.resolved ? ["critic-source-resolved"] : []),
 			],
@@ -1041,10 +1045,12 @@ export class ReviewSidebarView extends ItemView {
 		const identity = this.plugin.getReviewerIdentityForSourceComment(comment, filePath);
 		this.renderCommentHeader(message, { identity, date: comment.timestamp });
 		if (columns.length > 0) alignBranchTick(message);
+		// The quote and body, which the line of a comment's branches runs down beside.
+		const content = message.createDiv({ cls: "critic-source-content" });
 		if (comment.quote) {
-			message.createDiv({ cls: "critic-source-reply-quote", text: comment.quote });
+			content.createDiv({ cls: "critic-source-reply-quote", text: comment.quote });
 		}
-		const body = message.createDiv({ cls: "critic-message-text" });
+		const body = content.createDiv({ cls: "critic-message-text" });
 		const rendered = renderCommentBody(body, comment.body, {
 			app: this.app,
 			component: this.getCommentRenderScope(),
@@ -2001,13 +2007,24 @@ export function selectedQuote(selected: string): string | null {
 }
 
 /** What a source thread's composer says it answers. */
+/**
+ * The comment a reply from a source thread's card answers: the one the reader picked, while
+ * it is still in the thread; else the one the source names for a reply to the thread; else
+ * the thread's last comment.
+ */
+export function sourceReplyTarget(thread: SourceThread, picked: string | undefined): SourceComment | undefined {
+	const last = thread.comments[thread.comments.length - 1];
+	const byDefault = thread.comments.find((comment) => comment.id === thread.replyTo) ?? last;
+	return thread.comments.find((comment) => comment.id === picked) ?? byDefault;
+}
+
 export function replyPlaceholder(
 	target: { author: string; body: string },
-	isLast: boolean,
+	isDefault: boolean,
 	quote: string | undefined,
 ): string {
 	if (quote) return `Reply to ${target.author} about “${shortened(quote)}”…`;
-	if (isLast) return "Reply…";
+	if (isDefault) return "Reply…";
 	// The comment picked from its menu, which may be anywhere in the thread: say which one.
 	const opening = target.body.replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
 	return opening ? `Reply to ${target.author}, “${shortened(opening)}”…` : `Reply to ${target.author}…`;
