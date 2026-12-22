@@ -29,19 +29,27 @@ export interface CommentBodyContext {
 	openInNewTab?: boolean;
 	/** Called after a link navigates, so the surface can dismiss itself. */
 	onNavigate?: () => void;
+	/**
+	 * Open a link to a note on click, on a surface Obsidian doesn't handle links for (the
+	 * review sidebar). Other links are left to Obsidian.
+	 */
+	openInternalLinks?: boolean;
 }
 
-/** Render comment Markdown through Obsidian's own renderer. */
+/**
+ * Render comment Markdown through Obsidian's own renderer. Settles once the body is
+ * rendered, or has fallen back to plain text.
+ */
 export function renderCommentBody(
 	container: HTMLElement,
 	text: string,
 	ctx: CommentBodyContext,
-): void {
+): Promise<void> {
 	container.addClass("markdown-rendered");
 	container.addClass("critic-comment-markdown");
 	const child = ctx.component.addChild(new MarkdownRenderChild(container));
 	wireCommentLinks(container, child, ctx);
-	void MarkdownRenderer.render(
+	return MarkdownRenderer.render(
 		ctx.app,
 		text,
 		container,
@@ -92,6 +100,24 @@ function wireCommentLinks(
 		child.registerDomEvent(container, "click", open, { capture: true });
 		child.registerDomEvent(container, "auxclick", (event) => {
 			if (event.button === 1) open(event);
+		}, { capture: true });
+	}
+
+	if (ctx.openInternalLinks && !ctx.openInNewTab && !ctx.onNavigate) {
+		const openNoteLink = (event: MouseEvent): void => {
+			const anchor = eventAnchor(container, event);
+			if (!anchor?.classList.contains("internal-link")) return;
+			const target = anchor.getAttribute("data-href") ?? anchor.getAttribute("href");
+			if (!target) return;
+			event.preventDefault();
+			event.stopPropagation();
+			const newTab = Keymap.isModEvent(event) || event.type === "auxclick";
+			void ctx.app.workspace.openLinkText(target, ctx.sourcePath, newTab ? "tab" : false);
+		};
+		child.registerDomEvent(container, "click", openNoteLink, { capture: true });
+		// A middle-click opens a note link in a new tab, as on the canvas and in previews.
+		child.registerDomEvent(container, "auxclick", (event) => {
+			if (event.button === 1) openNoteLink(event);
 		}, { capture: true });
 	}
 
