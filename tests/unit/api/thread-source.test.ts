@@ -10,7 +10,7 @@ function thread(id: string, anchor: { from: number; to: number } | null): Source
 	return {
 		id,
 		anchor,
-		comments: [{ id, parentId: null, depth: 0, author: "Sam", body: "b", resolved: false, unread: false }],
+		comments: [{ id, parentId: null, level: 0, author: "Sam", body: "b", resolved: false, unread: false }],
 	};
 }
 

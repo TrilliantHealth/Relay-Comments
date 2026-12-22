@@ -11,8 +11,13 @@ export interface SourceComment {
 	id: string;
 	/** The comment this one answers; null for a thread's first comment. */
 	parentId: string | null;
-	/** 0 for a thread's first comment. */
-	depth: number;
+	/**
+	 * How far the sidebar indents the comment: 0 for a thread's first comment, its parent's
+	 * level for an only reply, one more than its parent's for each reply of a comment with
+	 * several. So a back-and-forth stays flat, and a thread indents only where it branches;
+	 * the sidebar draws branch lines there (`src/ui/source-branches.ts`).
+	 */
+	level: number;
 	/** The name shown when `authorId` resolves to no identity. */
 	author: string;
 	/** Resolved to a name, picture and colour, as a CriticMarkup `authorId` is. */

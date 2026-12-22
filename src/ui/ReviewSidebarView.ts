@@ -13,6 +13,7 @@ import {
 	type IconName,
 	type WorkspaceLeaf,
 } from "obsidian";
+import { branchColumns, type BranchColumn } from "./source-branches";
 import { renderCommentBody } from "./comment-body";
 import {
 	findPrecedingWordRange,
@@ -970,9 +971,10 @@ export class ReviewSidebarView extends ItemView {
 			: item.thread.comments;
 		const messages = card.createDiv({ cls: "critic-thread-messages" });
 		const bodies = new Map<string, { body: HTMLElement; rendered: Promise<void> }>();
-		for (const comment of shown) {
-			bodies.set(comment.id, this.renderSourceMessage(messages, item, comment, filePath));
-		}
+		const columns = branchColumns(shown);
+		shown.forEach((comment, index) => {
+			bodies.set(comment.id, this.renderSourceMessage(messages, item, comment, filePath, columns[index] ?? []));
+		});
 		// A reply about part of its parent marks that part in the parent's body, once that body is rendered.
 		for (const comment of shown) {
 			const parent = comment.quote && comment.parentId ? bodies.get(comment.parentId) : undefined;
@@ -1021,6 +1023,7 @@ export class ReviewSidebarView extends ItemView {
 		item: Extract<ReviewItem, { kind: "source-thread" }>,
 		comment: SourceComment,
 		filePath: string,
+		columns: readonly BranchColumn[],
 	): { body: HTMLElement; rendered: Promise<void> } {
 		const message = parent.createDiv({
 			cls: [
@@ -1030,9 +1033,14 @@ export class ReviewSidebarView extends ItemView {
 				...(comment.resolved ? ["critic-source-resolved"] : []),
 			],
 		});
-		message.setCssProps({ "--critic-source-depth": String(comment.depth) });
+		message.setCssProps({ "--critic-source-level": String(columns.length) });
+		if (columns.length > 0) {
+			const gutter = message.createDiv({ cls: "critic-source-branches", attr: { "aria-hidden": "true" } });
+			for (const column of columns) gutter.createSpan({ cls: `critic-source-branch critic-source-branch-${column}` });
+		}
 		const identity = this.plugin.getReviewerIdentityForSourceComment(comment, filePath);
 		this.renderCommentHeader(message, { identity, date: comment.timestamp });
+		if (columns.length > 0) alignBranchTick(message);
 		if (comment.quote) {
 			message.createDiv({ cls: "critic-source-reply-quote", text: comment.quote });
 		}
@@ -2215,4 +2223,23 @@ function sourceKeyOf(
 	if (state) return `review:${state.file.path}`;
 	if (externalState) return `external:${externalState.filePath ?? externalState.title}`;
 	return "empty";
+}
+
+/**
+ * Point a source message's branch tick at the middle of its author's first line, once the
+ * message is laid out: where that line sits depends on the avatar and on whether a date
+ * follows, so no fixed offset fits every byline. Until then, and if it can't be measured,
+ * the stylesheet's offset stands.
+ */
+function alignBranchTick(message: HTMLElement): void {
+	window.requestAnimationFrame(() => {
+		const author = message.querySelector<HTMLElement>(".critic-comment-author");
+		if (!message.isConnected || !author) return;
+		const lineHeight = Number.parseFloat(window.getComputedStyle(author).lineHeight);
+		if (!Number.isFinite(lineHeight)) return;
+		// The gutter starts at the message's padding box, below its separator border.
+		const paddingTop = message.getBoundingClientRect().top + message.clientTop;
+		const tick = author.getBoundingClientRect().top - paddingTop + lineHeight / 2;
+		message.setCssProps({ "--critic-source-tick": `${Math.round(tick)}px` });
+	});
 }
