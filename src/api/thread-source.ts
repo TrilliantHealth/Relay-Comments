@@ -11,13 +11,6 @@ export interface SourceComment {
 	id: string;
 	/** The comment this one answers; null for a thread's first comment. */
 	parentId: string | null;
-	/**
-	 * How far the sidebar indents the comment: 0 for a thread's first comment, its parent's
-	 * level for an only reply, one more than its parent's for each reply of a comment with
-	 * several. So a back-and-forth stays flat, and a thread indents only where it branches;
-	 * the sidebar draws branch lines there (`src/ui/source-branches.ts`).
-	 */
-	level: number;
 	/** The name shown when `authorId` resolves to no identity. */
 	author: string;
 	/** Resolved to a name, picture and colour, as a CriticMarkup `authorId` is. */
@@ -42,13 +35,17 @@ export interface SourceThread {
 	id: string;
 	/** null for an orphan, a thread whose anchored text is gone. */
 	anchor: SourceAnchor | null;
-	/** In tree order: each comment after its parent. */
-	comments: SourceComment[];
 	/**
-	 * The comment a reply to the thread answers when the reader picks none, such as the end
-	 * of the latest open exchange; the thread's last comment when unset or not in it.
+	 * In tree order: each comment after its parent. The sidebar draws the tree from
+	 * `parentId`, flat until a thread branches (`src/ui/source-branches.ts`).
 	 */
-	replyTo?: string;
+	comments: SourceComment[];
+}
+
+export interface SourceReplyTo {
+	threadId: string;
+	/** The comment the reader picked to answer; null for a reply to the thread, whose target the source chooses. */
+	commentId: string | null;
 }
 
 export interface SourceReplyTarget {
@@ -67,7 +64,7 @@ export interface ThreadSource {
 	/** When true for a note, "Add comment" there writes through `addComment`. */
 	acceptsNewComments?(path: string): boolean;
 	addComment?(path: string, anchor: SourceAnchor, body: string): Promise<void>;
-	reply(path: string, commentId: string, body: string, about?: SourceReplyTarget): Promise<void>;
+	reply(path: string, to: SourceReplyTo, body: string, about?: SourceReplyTarget): Promise<void>;
 	/** Resolves the comment and every reply below it; the first comment's id resolves the thread. */
 	resolve(path: string, commentId: string): Promise<void>;
 	delete?(path: string, commentId: string): Promise<void>;

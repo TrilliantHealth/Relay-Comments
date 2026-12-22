@@ -1,4 +1,4 @@
-import { replyPlaceholder, reviewItemsFor, selectedQuote, sourceReplyTarget } from "src/ui/ReviewSidebarView";
+import { replyPlaceholder, reviewItemsFor, selectedQuote } from "src/ui/ReviewSidebarView";
 import { parseCriticMarkup } from "src/critic/parse";
 import type { ActiveReviewState } from "src/main";
 import type { SourceThread, ThreadSource } from "src/api/thread-source";
@@ -16,7 +16,7 @@ function thread(id: string, anchor: { from: number; to: number } | null): Source
 	return {
 		id,
 		anchor,
-		comments: [{ id, parentId: null, level: 0, author: "Sam", body: "b", resolved: false, unread: false }],
+		comments: [{ id, parentId: null, author: "Sam", body: "b", resolved: false, unread: false }],
 	};
 }
 
@@ -57,29 +57,15 @@ test.each([
 });
 
 test.each([
-	[true, undefined, "Reply…"],
-	[false, undefined, "Reply to Ann, “the cache is rebuilt nightly”…"],
-	[false, "this part", "Reply to Ann about “this part”…"],
-	[true, "a quote far longer than forty characters, cut short", "Reply to Ann about “a quote far longer than forty character…”…"],
-])("the composer of a reply to the last comment: %j, about %j, says %j", (isLast, quote, expected) => {
-	expect(replyPlaceholder({ author: "Ann", body: "the **cache** is\nrebuilt nightly" }, isLast, quote)).toBe(expected);
+	[undefined, "Reply to Ann, “the cache is rebuilt nightly”…"],
+	["this part", "Reply to Ann about “this part”…"],
+	["a quote far longer than forty characters, cut short", "Reply to Ann about “a quote far longer than forty character…”…"],
+])("the composer of a reply to a picked comment, about %j, says %j", (quote, expected) => {
+	expect(replyPlaceholder({ author: "Ann", body: "the **cache** is\nrebuilt nightly" }, quote)).toBe(expected);
 });
 
 test("a picked comment with a long opening is cut short in the composer", () => {
 	const target = { author: "Ann", body: "Here's the beginning of a message that goes on for a while" };
 
-	expect(replyPlaceholder(target, false, undefined)).toBe("Reply to Ann, “Here's the beginning of a message that…”…");
-});
-
-test.each([
-	["the source's choice, when the reader picked none", "open", undefined, "open"],
-	["the reader's pick over the source's choice", "open", "q", "q"],
-	["the last comment, when the source names one not in the thread", "gone", undefined, "closed"],
-])("a card's reply goes to %s", (_label, replyTo, picked, expected) => {
-	const comment = (id: string, parentId: string | null) => ({ id, parentId, level: 0, author: "Sam", body: "b", resolved: false, unread: false });
-	const thread = { id: "q", anchor: null, replyTo, comments: [comment("q", null), comment("open", "q"), comment("closed", "q")] };
-
-	const result = sourceReplyTarget(thread, picked);
-
-	expect(result?.id).toBe(expected);
+	expect(replyPlaceholder(target, undefined)).toBe("Reply to Ann, “Here's the beginning of a message that…”…");
 });

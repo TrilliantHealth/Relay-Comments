@@ -13,7 +13,7 @@ import {
 	type IconName,
 	type WorkspaceLeaf,
 } from "obsidian";
-import { branchColumns, branchesHangFrom, type BranchColumn } from "./source-branches";
+import { branchColumns, branchesHangFrom, treeLevels, type BranchColumn } from "./source-branches";
 import { renderCommentBody } from "./comment-body";
 import {
 	findPrecedingWordRange,
@@ -971,8 +971,10 @@ export class ReviewSidebarView extends ItemView {
 			: item.thread.comments;
 		const messages = card.createDiv({ cls: "critic-thread-messages" });
 		const bodies = new Map<string, { body: HTMLElement; rendered: Promise<void> }>();
-		const columns = branchColumns(shown);
-		const hanging = branchesHangFrom(shown);
+		const levels = treeLevels(item.thread.comments);
+		const laidOut = shown.map((comment) => ({ ...comment, level: levels.get(comment.id) ?? 0 }));
+		const columns = branchColumns(laidOut);
+		const hanging = branchesHangFrom(laidOut);
 		shown.forEach((comment, index) => {
 			bodies.set(
 				comment.id,
@@ -994,25 +996,28 @@ export class ReviewSidebarView extends ItemView {
 			this.markSourceCommentsSeen(item, unread);
 		}
 
-		const picked = this.sourceReplyTargets.get(item.id);
-		const target = sourceReplyTarget(item.thread, picked);
-		const quote = target && target.id === picked ? this.sourceReplyQuotes.get(item.id) : undefined;
-		if (target) {
-			this.renderReplyComposer(
-				card,
-				item,
-				async (value) => {
-					const sent = await this.runSourceAction("reply", () =>
-						item.source.reply(item.path, target.id, value, quote ? { quote } : undefined),
-					);
-					if (sent) this.forgetSourceReplyTarget(item.id);
-					return sent;
-				},
-				selected,
-				// A comment picked from its menu is named, even the last one; the default reply isn't.
-				replyPlaceholder(target, target.id !== picked, quote),
-			);
-		}
+		// The comment the reader picked, while it is still in the thread; else a reply to the
+		// thread, whose target the source chooses.
+		const picked = item.thread.comments.find((comment) => comment.id === this.sourceReplyTargets.get(item.id));
+		const quote = picked ? this.sourceReplyQuotes.get(item.id) : undefined;
+		this.renderReplyComposer(
+			card,
+			item,
+			async (value) => {
+				const sent = await this.runSourceAction("reply", () =>
+					item.source.reply(
+						item.path,
+						{ threadId: item.thread.id, commentId: picked?.id ?? null },
+						value,
+						quote ? { quote } : undefined,
+					),
+				);
+				if (sent) this.forgetSourceReplyTarget(item.id);
+				return sent;
+			},
+			selected,
+			picked ? replyPlaceholder(picked, quote) : "Reply…",
+		);
 	}
 
 	private forgetSourceReplyTarget(itemId: string): void {
@@ -2007,25 +2012,9 @@ export function selectedQuote(selected: string): string | null {
 }
 
 /** What a source thread's composer says it answers. */
-/**
- * The comment a reply from a source thread's card answers: the one the reader picked, while
- * it is still in the thread; else the one the source names for a reply to the thread; else
- * the thread's last comment.
- */
-export function sourceReplyTarget(thread: SourceThread, picked: string | undefined): SourceComment | undefined {
-	const last = thread.comments[thread.comments.length - 1];
-	const byDefault = thread.comments.find((comment) => comment.id === thread.replyTo) ?? last;
-	return thread.comments.find((comment) => comment.id === picked) ?? byDefault;
-}
-
-export function replyPlaceholder(
-	target: { author: string; body: string },
-	isDefault: boolean,
-	quote: string | undefined,
-): string {
+/** The reply box's placeholder for a comment the reader picked from its menu, which may be anywhere in the thread. */
+export function replyPlaceholder(target: { author: string; body: string }, quote: string | undefined): string {
 	if (quote) return `Reply to ${target.author} about “${shortened(quote)}”…`;
-	if (isDefault) return "Reply…";
-	// The comment picked from its menu, which may be anywhere in the thread: say which one.
 	const opening = target.body.replace(/[*_`#>]/g, "").replace(/\s+/g, " ").trim();
 	return opening ? `Reply to ${target.author}, “${shortened(opening)}”…` : `Reply to ${target.author}…`;
 }

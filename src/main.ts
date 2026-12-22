@@ -1778,7 +1778,21 @@ export default class RelayCommentsPlugin
 			new Notice("The plugin that keeps this note's comments isn't available; the comment wasn't saved.");
 			return;
 		}
-		if (this.refuseIfReadOnly(this.findReviewEditorSurfaceByPath(draft.filePath)?.editor)) return;
+		const surface = this.findReviewEditorSurfaceByPath(draft.filePath);
+		if (!surface) {
+			new Notice("Open the commented note before saving this comment.");
+			return;
+		}
+		if (this.refuseIfReadOnly(surface.editor)) return;
+		// The note may have been replaced without telling the draft (switching away and back),
+		// leaving its offsets on text the reviewer never selected.
+		const passageMoved =
+			draft.from !== draft.to &&
+			this.reviewSurfaceText(surface).slice(draft.from, draft.to) !== draft.selectedText;
+		if (passageMoved) {
+			new Notice("The commented text changed; select it again.");
+			return;
+		}
 		this.commentDraftSaving = draft;
 		try {
 			await source.addComment(draft.filePath, { from: draft.from, to: draft.to }, comment);
