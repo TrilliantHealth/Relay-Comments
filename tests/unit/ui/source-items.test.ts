@@ -1,4 +1,4 @@
-import { replyPlaceholder, reviewItemsFor, selectedQuote } from "src/ui/ReviewSidebarView";
+import { replyPlaceholder, reviewItemsFor, selectedQuote, sourceReplyTarget, toDraftTarget } from "src/ui/ReviewSidebarView";
 import { parseCriticMarkup } from "src/critic/parse";
 import type { ActiveReviewState } from "src/main";
 import type { SourceThread, ThreadSource } from "src/api/thread-source";
@@ -68,4 +68,28 @@ test("a picked comment with a long opening is cut short in the composer", () => 
 	const target = { author: "Ann", body: "Here's the beginning of a message that goes on for a while" };
 
 	expect(replyPlaceholder(target, undefined)).toBe("Reply to Ann, “Here's the beginning of a message that…”…");
+});
+
+test("a copied note's thread is its own card, with its own draft", () => {
+	const original = reviewItemsFor({ ...state("a note", [thread("abc", { from: 0, to: 1 })]), file: { path: "note.md" } } as ActiveReviewState);
+	const copy = reviewItemsFor({ ...state("a note", [thread("abc", { from: 0, to: 1 })]), file: { path: "note copy.md" } } as ActiveReviewState);
+
+	const ids = [original[0]?.id, copy[0]?.id];
+	const signatures = [toDraftTarget(original[0]!).signature, toDraftTarget(copy[0]!).signature];
+
+	expect(ids[0]).not.toBe(ids[1]);
+	expect(signatures[0]).not.toBe(signatures[1]);
+});
+
+test.each([
+	["the thread, when the reader picked none", undefined, { kind: "thread" }],
+	["the comment the reader picked", "b", { kind: "picked", comment: expect.objectContaining({ id: "b" }) }],
+	["nothing, when the picked comment was deleted while they wrote", "gone", { kind: "gone" }],
+])("a card's reply goes to %s", (_label, pickedId, expected) => {
+	const comment = (id: string, parentId: string | null) => ({ id, parentId, author: "Sam", body: "b", resolved: false, unread: false });
+	const thread = { id: "a", anchor: null, comments: [comment("a", null), comment("b", "a")] };
+
+	const result = sourceReplyTarget(thread, pickedId);
+
+	expect(result).toEqual(expected);
 });

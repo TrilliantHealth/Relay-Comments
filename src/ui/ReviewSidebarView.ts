@@ -996,14 +996,19 @@ export class ReviewSidebarView extends ItemView {
 			this.markSourceCommentsSeen(item, unread);
 		}
 
-		// The comment the reader picked, while it is still in the thread; else a reply to the
-		// thread, whose target the source chooses.
-		const picked = item.thread.comments.find((comment) => comment.id === this.sourceReplyTargets.get(item.id));
+		const target = sourceReplyTarget(item.thread, this.sourceReplyTargets.get(item.id));
+		const picked = target.kind === "picked" ? target.comment : undefined;
 		const quote = picked ? this.sourceReplyQuotes.get(item.id) : undefined;
 		this.renderReplyComposer(
 			card,
 			item,
 			async (value) => {
+				if (target.kind === "gone") {
+					// Sending it to the thread instead could put it on another branch: keep the draft.
+					new Notice("The comment you chose to answer is gone; choose one again, or send to reply to the thread.");
+					this.forgetSourceReplyTarget(item.id);
+					return false;
+				}
 				const sent = await this.runSourceAction("reply", () =>
 					item.source.reply(
 						item.path,
@@ -1971,11 +1976,11 @@ function getItemTargetRange(item: ReviewItem): { from: number; to: number } {
 	return { from: item.mark.from, to: item.mark.to };
 }
 
-function toDraftTarget(item: ReviewItem): DraftTarget {
+export function toDraftTarget(item: ReviewItem): DraftTarget {
 	if (item.kind === "source-thread") {
 		return {
 			id: item.id,
-			signature: `${item.kind}\u0000${item.source.id}\u0000${item.thread.id}`,
+			signature: `${item.kind}\u0000${item.source.id}\u0000${item.path}\u0000${item.thread.id}`,
 			from: item.from,
 		};
 	}
@@ -2012,6 +2017,21 @@ export function selectedQuote(selected: string): string | null {
 }
 
 /** What a source thread's composer says it answers. */
+/**
+ * What a reply from a source thread's card goes to: the comment the reader picked; the
+ * thread, whose target the source chooses, when they picked none; or nothing, when the
+ * comment they picked has left the thread (deleted while they wrote), since sending it to
+ * the thread instead could put it on another branch.
+ */
+export function sourceReplyTarget(
+	thread: SourceThread,
+	pickedId: string | undefined,
+): { kind: "picked"; comment: SourceComment } | { kind: "thread" } | { kind: "gone" } {
+	if (pickedId === undefined) return { kind: "thread" };
+	const comment = thread.comments.find((each) => each.id === pickedId);
+	return comment ? { kind: "picked", comment } : { kind: "gone" };
+}
+
 /** The reply box's placeholder for a comment the reader picked from its menu, which may be anywhere in the thread. */
 export function replyPlaceholder(target: { author: string; body: string }, quote: string | undefined): string {
 	if (quote) return `Reply to ${target.author} about “${shortened(quote)}”…`;
@@ -2040,7 +2060,9 @@ function sourceThreadItem({ source, thread }: SourceThreadEntry, text: string, p
 	const to = anchorText !== null && thread.anchor ? thread.anchor.to : Number.MAX_SAFE_INTEGER;
 	return {
 		kind: "source-thread",
-		id: `source:${source.id}:${thread.id}`,
+		// The note's path too: a copied note keeps its threads' ids, and its card mustn't share
+		// a draft, a picked reply or read receipts with the original's.
+		id: `source:${source.id}:${encodeURIComponent(path)}:${thread.id}`,
 		type: "comment",
 		source,
 		thread,
