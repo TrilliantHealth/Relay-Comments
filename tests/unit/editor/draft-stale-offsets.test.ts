@@ -121,3 +121,28 @@ test("keeps a draft for a thread source after a rewrite that swallowed its passa
 	expect(addComment).not.toHaveBeenCalled();
 	expect(plugin.commentDraft).toBe(draft);
 });
+
+test("keeps a draft for a thread source when the note was replaced under its offsets", async () => {
+	const { plugin, draft, replaceDocument } = fixture("- target and more");
+	const addComment = jest.fn(async () => undefined);
+	plugin.threadSources = { newCommentSource: () => ({ id: "marj", addComment }) };
+	Object.assign(draft, { sourceId: "marj" });
+	replaceDocument("- budget and more");
+
+	await plugin.commitCommentDraft("body");
+
+	expect(addComment).not.toHaveBeenCalled();
+	expect(plugin.commentDraft).toBe(draft);
+	expect(Notice).toHaveBeenCalledWith("The commented text changed; select it again.");
+});
+
+test("sends a draft for a thread source on the passage it was started on", async () => {
+	const { plugin, draft } = fixture("- target and more");
+	const addComment = jest.fn(async () => undefined);
+	plugin.threadSources = { newCommentSource: () => ({ id: "marj", addComment }) };
+	Object.assign(draft, { sourceId: "marj" });
+
+	await plugin.commitCommentDraft("body");
+
+	expect(addComment).toHaveBeenCalledWith("note.md", { from: draft.from, to: draft.to }, "body");
+});
