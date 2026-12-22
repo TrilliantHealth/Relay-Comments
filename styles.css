@@ -1302,3 +1302,99 @@ body.is-mobile .critic-composer-textarea::-webkit-scrollbar {
 .task-list-label.cm-critic-task-label {
 	margin-inline-end: 0.14em;
 }
+
+/* Threads from a thread source (src/api/thread-source.ts): a thread indents only
+   where it branches, with branch lines there (src/ui/source-branches.ts), and a
+   comment the reader hasn't read has a dot. Each column of lines is 14px wide; a
+   line reaches up through the margin and the separator's 1px border above its
+   message, so a branch's line is unbroken, and its tick points at the middle of
+   the author's first line, which the sidebar measures (alignBranchTick); until
+   then it points at the middle of the 30px avatar. */
+.critic-source-message {
+	position: relative;
+	padding-inline-start: calc(var(--critic-source-level, 0) * 14px);
+	--critic-source-gap: 0px;
+	--critic-source-tick: 15px;
+}
+
+.critic-thread-message + .critic-source-message {
+	--critic-source-gap: 11px;
+	--critic-source-tick: calc(10px + 15px);
+}
+
+.critic-source-branches {
+	position: absolute;
+	inset-block: 0;
+	inset-inline-start: 0;
+	display: flex;
+	pointer-events: none;
+}
+
+.critic-source-branch {
+	position: relative;
+	width: 14px;
+	flex: none;
+}
+
+.critic-source-branch-start::before,
+.critic-source-branch-through::before,
+.critic-source-branch-last::before {
+	content: "";
+	position: absolute;
+	inset-inline-start: 5px;
+	top: calc(-1 * var(--critic-source-gap));
+	bottom: 0;
+	border-inline-start: 1px solid var(--background-modifier-border-hover);
+}
+
+.critic-source-branch-last::before {
+	bottom: auto;
+	height: calc(var(--critic-source-gap) + var(--critic-source-tick));
+}
+
+.critic-source-branch-start::after,
+.critic-source-branch-last::after {
+	content: "";
+	position: absolute;
+	inset-inline-start: 5px;
+	top: var(--critic-source-tick);
+	width: 6px;
+	border-top: 1px solid var(--background-modifier-border-hover);
+}
+
+.critic-source-unread .critic-comment-author::after {
+	content: "";
+	display: inline-block;
+	width: 6px;
+	height: 6px;
+	margin-inline-start: 6px;
+	border-radius: 50%;
+	background: var(--interactive-accent);
+	vertical-align: middle;
+}
+
+.critic-source-resolved .critic-message-text,
+.critic-source-thread-resolved .critic-card-quote {
+	color: var(--text-muted);
+}
+
+/* A reply about part of its parent: the part, above the reply and marked in the parent. */
+.critic-source-reply-quote {
+	margin: 2px 0 4px;
+	padding-inline-start: 8px;
+	border-inline-start: 2px solid var(--interactive-accent);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+}
+
+.critic-message-text mark.critic-source-quoted {
+	background-color: var(--text-highlight-bg);
+	color: inherit;
+}
+
+/* Obsidian turns text selection off across its interface; a source comment's text can be
+   selected, so a reply can be about part of it. */
+.critic-source-message .critic-message-text {
+	user-select: text;
+	cursor: text;
+}
