@@ -1002,27 +1002,37 @@ export class ReviewSidebarView extends ItemView {
 		this.renderReplyComposer(
 			card,
 			item,
-			async (value) => {
-				if (target.kind === "gone") {
-					// Sending it to the thread instead could put it on another branch: keep the draft.
-					new Notice("The comment you chose to answer is gone; choose one again, or send to reply to the thread.");
-					this.forgetSourceReplyTarget(item.id);
-					return false;
-				}
-				const sent = await this.runSourceAction("reply", () =>
-					item.source.reply(
-						item.path,
-						{ threadId: item.thread.id, commentId: picked?.id ?? null },
-						value,
-						quote ? { quote } : undefined,
-					),
-				);
-				if (sent) this.forgetSourceReplyTarget(item.id);
-				return sent;
-			},
+			(value) => this.sendSourceReply(item, value),
 			selected,
 			picked ? replyPlaceholder(picked, quote) : "Reply…",
 		);
+	}
+
+	/**
+	 * Send a reply from a source thread's card, to the target as it is when it's sent, not as
+	 * it was when the card was drawn: a pick forgotten after a refusal must let the next send
+	 * go to the thread, with no redraw in between.
+	 */
+	private async sendSourceReply(item: Extract<ReviewItem, { kind: "source-thread" }>, value: string): Promise<boolean> {
+		const target = sourceReplyTarget(item.thread, this.sourceReplyTargets.get(item.id));
+		if (target.kind === "gone") {
+			// Sending it to the thread instead could put it on another branch: keep the draft.
+			new Notice("The comment you chose to answer is gone; choose one again, or send to reply to the thread.");
+			this.forgetSourceReplyTarget(item.id);
+			return false;
+		}
+		const picked = target.kind === "picked" ? target.comment : undefined;
+		const quote = picked ? this.sourceReplyQuotes.get(item.id) : undefined;
+		const sent = await this.runSourceAction("reply", () =>
+			item.source.reply(
+				item.path,
+				{ threadId: item.thread.id, commentId: picked?.id ?? null },
+				value,
+				quote ? { quote } : undefined,
+			),
+		);
+		if (sent) this.forgetSourceReplyTarget(item.id);
+		return sent;
 	}
 
 	private forgetSourceReplyTarget(itemId: string): void {
