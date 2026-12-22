@@ -1811,6 +1811,11 @@ export default class RelayCommentsPlugin
 			return;
 		}
 		if (this.refuseIfReadOnly(this.findReviewEditorSurfaceByPath(draft.filePath)?.editor)) return;
+		// As for a CriticMarkup comment: where a swallowed passage went can't be told.
+		if (draft.invalidated) {
+			new Notice("The commented text changed; select it again.");
+			return;
+		}
 		this.commentDraftSaving = draft;
 		try {
 			await source.addComment(draft.filePath, { from: draft.from, to: draft.to }, comment);

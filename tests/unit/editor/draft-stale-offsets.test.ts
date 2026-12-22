@@ -109,3 +109,15 @@ test("keeps the draft when a reload wraps its passage in a native highlight", as
 	expect(editor.replaceRange).not.toHaveBeenCalled();
 	expect(plugin.commentDraft).toBe(draft);
 });
+
+test("keeps a draft for a thread source after a rewrite that swallowed its passage", async () => {
+	const { plugin, draft } = fixture("one target two");
+	const addComment = jest.fn(async () => undefined);
+	plugin.threadSources = { newCommentSource: () => ({ id: "marj", addComment }) };
+	Object.assign(draft, { sourceId: "marj", invalidated: true });
+
+	await plugin.commitCommentDraft("body");
+
+	expect(addComment).not.toHaveBeenCalled();
+	expect(plugin.commentDraft).toBe(draft);
+});
