@@ -1352,6 +1352,22 @@ body.is-mobile .critic-composer-textarea::-webkit-scrollbar {
 	height: calc(var(--critic-source-gap) + var(--critic-source-tick));
 }
 
+/* A comment its branches hang from: its quote and body sit one column in, and the
+   branches' line runs down beside them, from its body to the first branch below. */
+.critic-source-branches-hang .critic-source-content {
+	position: relative;
+	margin-inline-start: 14px;
+}
+
+.critic-source-branches-hang .critic-source-content::before {
+	content: "";
+	position: absolute;
+	inset-inline-start: -9px;
+	top: 0;
+	bottom: 0;
+	border-inline-start: 1px solid var(--background-modifier-border-hover);
+}
+
 .critic-source-branch-start::after,
 .critic-source-branch-last::after {
 	content: "";

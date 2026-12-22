@@ -1,4 +1,4 @@
-import { branchColumns, type BranchComment } from "src/ui/source-branches";
+import { branchColumns, branchesHangFrom, treeLevels, type BranchComment } from "src/ui/source-branches";
 
 function c(id: string, parentId: string | null, level: number): BranchComment {
 	return { id, parentId, level };
@@ -85,4 +85,35 @@ test("past the cap, the branches above keep their columns and the deeper marks g
 		["through", "last"],
 		["last"],
 	]);
+});
+
+test("branches hang from the comment they branch from, and only where a branch is drawn", () => {
+	const comments = [
+		c("q", null, 0),
+		c("a", "q", 0),
+		c("on", "a", 1),
+		c("on2", "on", 1),
+		c("which", "a", 1),
+		c("deep", "which", 2),
+		c("deeper", "which", 2),
+	];
+
+	const result = branchesHangFrom(comments, 1);
+
+	expect(result).toEqual(new Set(["a"]));
+});
+
+test("a thread is flat until it branches, and every reply of a comment with several goes one deeper", () => {
+	const comments = [
+		{ id: "q", parentId: null },
+		{ id: "a", parentId: "q" },
+		{ id: "on", parentId: "a" },
+		{ id: "on2", parentId: "on" },
+		{ id: "which", parentId: "a" },
+		{ id: "set", parentId: "which" },
+	];
+
+	const result = treeLevels(comments);
+
+	expect(Object.fromEntries(result)).toEqual({ q: 0, a: 0, on: 1, on2: 1, which: 1, set: 1 });
 });

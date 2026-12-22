@@ -16,7 +16,7 @@ function thread(id: string, anchor: { from: number; to: number } | null): Source
 	return {
 		id,
 		anchor,
-		comments: [{ id, parentId: null, level: 0, author: "Sam", body: "b", resolved: false, unread: false }],
+		comments: [{ id, parentId: null, author: "Sam", body: "b", resolved: false, unread: false }],
 	};
 }
 
@@ -57,16 +57,15 @@ test.each([
 });
 
 test.each([
-	[true, undefined, "Reply…"],
-	[false, undefined, "Reply to Ann, “the cache is rebuilt nightly”…"],
-	[false, "this part", "Reply to Ann about “this part”…"],
-	[true, "a quote far longer than forty characters, cut short", "Reply to Ann about “a quote far longer than forty character…”…"],
-])("the composer of a reply to the last comment: %j, about %j, says %j", (isLast, quote, expected) => {
-	expect(replyPlaceholder({ author: "Ann", body: "the **cache** is\nrebuilt nightly" }, isLast, quote)).toBe(expected);
+	[undefined, "Reply to Ann, “the cache is rebuilt nightly”…"],
+	["this part", "Reply to Ann about “this part”…"],
+	["a quote far longer than forty characters, cut short", "Reply to Ann about “a quote far longer than forty character…”…"],
+])("the composer of a reply to a picked comment, about %j, says %j", (quote, expected) => {
+	expect(replyPlaceholder({ author: "Ann", body: "the **cache** is\nrebuilt nightly" }, quote)).toBe(expected);
 });
 
 test("a picked comment with a long opening is cut short in the composer", () => {
 	const target = { author: "Ann", body: "Here's the beginning of a message that goes on for a while" };
 
-	expect(replyPlaceholder(target, false, undefined)).toBe("Reply to Ann, “Here's the beginning of a message that…”…");
+	expect(replyPlaceholder(target, undefined)).toBe("Reply to Ann, “Here's the beginning of a message that…”…");
 });
